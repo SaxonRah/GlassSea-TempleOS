@@ -2,7 +2,8 @@
 
 Status: draft. `glasssea.py` in the repository root implements this document
 and `tests/` exercises it; where the two disagree, that is a bug in one of
-them. The HolyC driver does not exist yet. Decisions taken so far are recorded
+them. `GlassSea/GlassSea.HC` implements it inside TempleOS as a library; it is
+not yet a mountable drive. Decisions taken so far are recorded
 in section 11.
 
 ## 1. What GlassSea is

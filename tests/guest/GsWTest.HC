@@ -1,0 +1,102 @@
+//Guest half of the write test in tests/guest_test.py.
+//Creates and changes volumes on C:, which the host then pulls out and checks.
+#include "T:/Sha256"
+#include "T:/GlassSea"
+#include "T:/RunId"
+
+U8 *gw_out,*gw_o;
+gw_out=MAlloc(0x100000);
+gw_o=gw_out;
+*gw_o=0;
+
+U0 GwReport(U8 *label,CGsVol *v)
+{
+  U8 hex[65];
+  gw_o+=StrLen(StrPrint(gw_o,"%s %d %d %s\n",label,v->seq,v->tail,Sha256Hex(v->root.hash,hex)));
+}
+
+U0 GwTestMain()
+{
+  CGsVol *v;
+  U8 *big=MAlloc(70000),*text=MAlloc(8192),*buf,sum[32],hex[65];
+  I64 i,seq,size;
+  Bool r1,r2;
+  gw_o+=StrLen(StrPrint(gw_o,"RUN %d\n",GS_RUN_ID));
+  for (i=0;i<70000;i++)
+    big[i]=(i*13)&0xFF;
+  *text=0;
+  for (i=0;i<200;i++)
+    CatPrint(text,"GlassSea is a sea of glass. ");
+
+  if (!(v=GsFmt("C:/Home/GsW.BIN.C",8192))) {
+    gw_o+=StrLen(StrPrint(gw_o,"ERROR fmt\n"));
+    return;
+  }
+  GsFileWrite(v,"/A.TXT","alpha",5);
+  GsFileWrite(v,"/Dir/Sub/B.HC","I64 gs_w_probe=7;\n",18);
+  GsFileWrite(v,"/Dir/Big.BIN",big,70000);
+  GsFileWrite(v,"/Dir/Text.TXT.Z",text,StrLen(text));
+  seq=v->seq;
+  GsFileWrite(v,"/A.TXT","alpha",5);
+  gw_o+=StrLen(StrPrint(gw_o,"NOOP %d\n",v->seq==seq));
+  GsSnap(v,"one");
+  GsFileWrite(v,"/A.TXT","beta",4);
+  GsDel(v,"/Dir/Sub/B.HC");
+  GsMkDir(v,"/New/Empty");
+  GsFileWrite(v,"/Dir/Sub2/C.TXT","c",1);
+  GsSnap(v,"two");
+  gw_o+=StrLen(StrPrint(gw_o,"DIFF\n"));
+  gs_diff_out=gw_o;
+  GsDiff(v,"one","two");
+  gs_diff_out=NULL;
+  gw_o+=StrLen(gw_o);
+  gw_o+=StrLen(StrPrint(gw_o,"ENDDIFF\n"));
+  GsPolicySet(v,GS_POLICY_EVERY_WRITE);
+  GsFileWrite(v,"/P.TXT","p",1);
+  GsFileWrite(v,"/Q.TXT","q",1);
+  GsPolicySet(v,0);
+  GsRollback(v,"one");
+  if (buf=GsFileRead(v,"/A.TXT")) {
+    gw_o+=StrLen(StrPrint(gw_o,"AFTERROLLBACK [%s]\n",buf));
+    Free(buf);
+  }
+  GsFileWrite(v,"/Z.TXT","post",4);
+  gw_o+=StrLen(StrPrint(gw_o,"DELMISSING %d\n",GsDel(v,"/Nope")));
+  GwReport("W",v);
+  GsClose(v);
+
+  if (v=GsOpen("C:/Home/GsW.BIN.C")) {//Read back what was written.
+    if (buf=GsFileRead(v,"/Dir/Text.TXT.Z",&size)) {
+      Sha256(buf,size,sum);
+      gw_o+=StrLen(StrPrint(gw_o,"ZREAD %d %s\n",size,Sha256Hex(sum,hex)));
+      Free(buf);
+    }
+    gw_o+=StrLen(StrPrint(gw_o,"READONLY %d\n",GsFileWrite(v,"/X.TXT","x",1)));
+    GsClose(v);
+  }
+
+  if (v=GsFmt("C:/Home/GsF.BIN.C",64)) {//A volume too small for the big file.
+    r1=GsFileWrite(v,"/Big.BIN",big,70000);
+    r2=GsFileWrite(v,"/Small.TXT","fits",4);
+    gw_o+=StrLen(StrPrint(gw_o,"FULL %d %d\n",r1,r2));
+    GwReport("F",v);
+    GsClose(v);
+  }
+
+  Copy("T:/Gs.BIN","C:/Home/GsH.BIN.C");	//A volume made on the host.
+  if (v=GsOpen("C:/Home/GsH.BIN.C",TRUE)) {
+    GsFileWrite(v,"/Guest.TXT","from guest",10);
+    GsSnap(v,"guest");
+    GwReport("H",v);
+    GsClose(v);
+  } else
+    gw_o+=StrLen(StrPrint(gw_o,"ERROR open host volume\n"));
+  Free(big);
+  Free(text);
+}
+
+GwTestMain;
+gw_o+=StrLen(StrPrint(gw_o,"DONE\n"));
+FileWrite("C:/Home/GsWOut.TXT",gw_out,StrLen(gw_out));
+Free(gw_out);
+"GlassSea guest write test finished.\n";

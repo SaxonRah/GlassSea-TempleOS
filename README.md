@@ -9,8 +9,8 @@ crystal" of Revelation 4:6, a sea that never moves.
 
 Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
-exists. Inside TempleOS, volumes can be read and verified by a HolyC library;
-writing, and mounting as a drive letter, are not done yet.
+exists. Inside TempleOS, a HolyC library reads, writes, snapshots and rolls
+back volumes. Mounting a volume as a drive letter is not done yet.
 
 ## Running TempleOS in a VM
 
@@ -65,22 +65,35 @@ Other commands: `ls`, `cat`, `get`, `rm`, `log`, `policy`, `info`. Tests:
 
 ## GlassSea inside TempleOS
 
-`GlassSea/` holds the HolyC side. So far it is a read-only library, not yet a
-drive letter: `Sha256.HC` and `GlassSea.HC`, which opens a volume stored in a
-file and verifies every hash it follows.
+`GlassSea/` holds the HolyC side: `Sha256.HC` and `GlassSea.HC`. It is a
+library that works on a volume stored in a file, not yet a drive letter. It
+reads, writes, snapshots, rolls back and diffs, and verifies every hash it
+follows.
 
     #include "T:/Sha256"
     #include "T:/GlassSea"
-    CGsVol *v=GsOpen("T:/Gs.BIN");
-    GsDir(v);  GsType(v,"/Hello.HC");  GsExe(v,"/Hello.HC");  GsLog(v);
+    CGsVol *v=GsFmt("C:/Home/Vol.BIN.C",0x80000);   // 256 MB, in 512-byte blocks
+    GsFileWrite(v,"/Notes/Idea.TXT","hello",5);
+    GsSnap(v,"first");
+    GsFileWrite(v,"/Notes/Idea.TXT","changed",7);
+    GsDiff(v,"first");                              // M Notes/Idea.TXT
+    GsRollback(v,"first");
+    GsDir(v,"/Notes");  GsType(v,"/Notes/Idea.TXT");  GsLog(v);
+    GsClose(v);
 
-`tests/guest_test.py` checks it against the reference implementation. With the
-VM running at a command prompt, it builds a volume and a disc, runs the HolyC
-code in the guest, and compares every hash and file the guest reports with the
-host's view.
+A volume that will be written to must be a contiguous file. On TempleOS's
+FAT32 drives that means a name ending in `.C`. Reopen one later with
+`GsOpen("C:/Home/Vol.BIN.C",TRUE)`. Other calls: `GsDel`, `GsMkDir`,
+`GsFileRead`, `GsExe`, `GsPolicySet`.
+
+`tests/guest_test.py` checks the HolyC code against the reference
+implementation. With the VM running at a command prompt it runs two parts:
+the guest reads a host-made volume and must report the same hashes and files
+as the host; then the guest formats and changes volumes on `C:`, and the host
+pulls them out, runs `glasssea.py check` on each and compares the contents.
 
     python tests/guest_test.py
-    python tests/guest_test.py --tree src      # verify the whole TempleOS tree
+    python tests/guest_test.py --tree src      # also verify the whole TempleOS tree
 
 ## Things worth knowing
 

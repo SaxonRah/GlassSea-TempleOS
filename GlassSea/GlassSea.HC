@@ -1,4 +1,6 @@
-//GlassSea: read-only access to a GlassSea volume stored in a file.
+//GlassSea: a GlassSea volume stored in a file.
+//To be written to, the file must be contiguous: on a FAT32 drive give it a
+//name ending in ".C" (for example C:/Home/Vol.BIN.C).
 //The format is described in docs/FORMAT.md of the GlassSea repository.
 //Needs Sha256.HC.
 
@@ -60,7 +62,11 @@ class CGsVol
   I64	blocks,seq,tail,policy,slot;
   CGsPtr root,commit;
   Bool	verify;	//Check every hash on read
+  Bool	writable;
 };
+
+#define GS_POLICY_EVERY_WRITE	1
+#define GS_COMMIT_AUTO		1
 
 U0 GsEntryPtr(CGsEntry *e,CGsPtr *p)
 {
@@ -86,16 +92,22 @@ public U0 GsClose(CGsVol *v)
   }
 }
 
-public CGsVol *GsOpen(U8 *filename)
+public CGsVol *GsOpen(U8 *filename,Bool write=FALSE)
 {//Open a volume file. Returns NULL if it is not a usable GlassSea volume.
+  U8 *flags="r";
   CGsVol *v=CAlloc(sizeof(CGsVol));
   CGsBoot *boot=MAlloc(512);
   CGsHead *a=MAlloc(512),*b=MAlloc(512),*best=NULL;
   v->verify=TRUE;
+  v->writable=write;
+  if (write)
+    flags="wc+";
+  else if (IsDotC(filename))
+    flags="rc";
   if (sizeof(CGsEntry)!=128 || sizeof(CGsHead)!=512 || sizeof(CGsHdr)!=512 ||
 	sizeof(CGsBoot)!=512 || sizeof(CGsCommit)!=512 || sizeof(CGsPtr)!=48)
     "GlassSea: structure sizes are wrong\n";
-  else if (!(v->f=FOpen(filename,"r")))
+  else if (!(v->f=FOpen(filename,flags)))
     "GlassSea: can't open %s\n",filename;
   else {
     FBlkRead(v->f,boot,0,1);
@@ -317,4 +329,461 @@ public U0 GsLog(CGsVol *v)
     MemCpy(&p,&c->parent,sizeof(CGsPtr));
     Free(c);
   }
+}
+
+//**************** Writing ****************
+//Rule: objects first, head last. Nothing is ever overwritten except the
+//two head slots, and those alternate.
+
+Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
+{//Add one object at the end of the log.
+  CGsHdr *hdr;
+  U8 *buf;
+  I64 blks=(size+511)>>9;
+  if (!v->writable) {
+    "GlassSea: volume is open read-only\n";
+    return FALSE;
+  }
+  if (v->tail+1+blks>v->blocks) {
+    "GlassSea: volume full\n";
+    return FALSE;
+  }
+  hdr=CAlloc(512);
+  MemCpy(hdr->magic,"GSOBJECT",8);
+  hdr->type=type;
+  hdr->size=size;
+  hdr->seq=v->seq+1;
+  MemCpy(hdr->hash,hash,32);
+  Sha256(hdr,64,hdr->hdr_check);
+  FBlkWrite(v->f,hdr,v->tail,1);
+  Free(hdr);
+  if (blks) {
+    buf=CAlloc(blks<<9);
+    MemCpy(buf,payload,size);
+    FBlkWrite(v->f,buf,v->tail+1,blks);
+    Free(buf);
+  }
+  out->addr=v->tail;
+  out->size=size;
+  MemCpy(out->hash,hash,32);
+  v->tail+=1+blks;
+  return TRUE;
+}
+
+U0 GsHeadWrite(CGsVol *v)
+{//Publish the current root, commit, tail and policy.
+  CGsHead *h=CAlloc(512);
+  MemCpy(h->magic,"GSHEAD",6);
+  h->seq=v->seq+1;
+  h->tail=v->tail;
+  MemCpy(&h->root,&v->root,sizeof(CGsPtr));
+  MemCpy(&h->commit,&v->commit,sizeof(CGsPtr));
+  h->policy=v->policy;
+  Sha256(h,480,h->check);
+  v->slot=3-v->slot;
+  FBlkWrite(v->f,h,v->slot,1);
+  v->seq++;
+  Free(h);
+}
+
+Bool GsTreeAppend(CGsVol *v,CGsEntry *e,I64 n,CGsPtr *out)
+{
+  U8 sum[32];
+  GsHash(GS_TREE,e,n*128,sum);
+  return GsAppend(v,GS_TREE,e,n*128,sum,out);
+}
+
+Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto)
+{//Snapshot the current root. Moves v->commit; the caller writes the head.
+  CGsCommit *c=CAlloc(512);
+  U8 sum[32];
+  Bool res;
+  MemCpy(&c->root,&v->root,sizeof(CGsPtr));
+  MemCpy(&c->parent,&v->commit,sizeof(CGsPtr));
+  c->datetime=Now;
+  if (is_auto)
+    c->flags=GS_COMMIT_AUTO;
+  if (name)
+    MemCpy(c->name,name,MinI64(StrLen(name),143));
+  GsHash(GS_COMMIT,c,512,sum);
+  res=GsAppend(v,GS_COMMIT,c,512,sum,&v->commit);
+  Free(c);
+  return res;
+}
+
+Bool GsEdit(CGsVol *v,CGsPtr *old,U8 *path,CGsEntry *leaf,CGsPtr *out)
+{//Make a copy of the tree at old (NULL=no such directory yet) in which the
+//entry named by path is replaced by leaf, or removed if leaf is NULL.
+//Directories on the way are created as needed.
+  U8 name[64],sum[32],*tree=NULL;
+  CGsEntry *e,*ne=leaf,de;
+  CGsPtr sub,oldsub,*psub=NULL;
+  I64 i,j=-1,k,n=0;
+  Bool res;
+  while (*path=='/')
+    path++;
+  i=0;
+  while (*path && *path!='/' && i<63)
+    name[i++]=*path++;
+  name[i]=0;
+  while (*path=='/')
+    path++;
+  if (!i || i>37) {
+    "GlassSea: bad name '%s'\n",name;
+    return FALSE;
+  }
+  if (old) {
+    if (!(tree=GsLoad(v,old,GS_TREE)))
+      return FALSE;
+    n=old->size/128;
+  }
+  e=CAlloc((n+1)*128);
+  if (tree) {
+    MemCpy(e,tree,n*128);
+    Free(tree);
+  }
+  for (i=0;i<n;i++)
+    if (!StrCmp(e[i].name,name))
+      j=i;
+  if (*path) {//More path to go: name is a directory.
+    if (j>=0) {
+      if (!(e[j].attr&RS_ATTR_DIR)) {
+	"GlassSea: %s is a file, not a directory\n",name;
+	Free(e);
+	return FALSE;
+      }
+      GsEntryPtr(&e[j],&oldsub);
+      psub=&oldsub;
+    } else if (!leaf) {
+      Free(e);
+      return FALSE;
+    }
+    if (!GsEdit(v,psub,path,leaf,&sub)) {
+      Free(e);
+      return FALSE;
+    }
+    if (j>=0 && !MemCmp(e[j].hash,sub.hash,32)) {//Unchanged below.
+      MemCpy(out,old,sizeof(CGsPtr));
+      Free(e);
+      return TRUE;
+    }
+    MemSet(&de,0,sizeof(CGsEntry));
+    de.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+    de.addr=sub.addr;
+    de.size=sub.size;
+    MemCpy(de.hash,sub.hash,32);
+    de.datetime=Now;
+    ne=&de;
+  } else if (!leaf && j<0) {
+    Free(e);
+    return FALSE;
+  }
+  if (j>=0) {//Take the old entry out.
+    for (i=j;i<n-1;i++)
+      MemCpy(&e[i],&e[i+1],sizeof(CGsEntry));
+    n--;
+  }
+  if (ne) {//Put the new one in, keeping names sorted.
+    MemSet(ne->name,0,38);
+    StrCpy(ne->name,name);
+    k=n;
+    for (i=n-1;i>=0;i--)
+      if (StrCmp(e[i].name,name)>0)
+	k=i;
+    for (i=n;i>k;i--)
+      MemCpy(&e[i],&e[i-1],sizeof(CGsEntry));
+    MemCpy(&e[k],ne,sizeof(CGsEntry));
+    n++;
+  }
+  GsHash(GS_TREE,e,n*128,sum);
+  if (old && !MemCmp(sum,old->hash,32)) {
+    MemCpy(out,old,sizeof(CGsPtr));
+    res=TRUE;
+  } else
+    res=GsAppend(v,GS_TREE,e,n*128,sum,out);
+  Free(e);
+  return res;
+}
+
+Bool GsFinish(CGsVol *v,CGsPtr *new_root,U8 *label=NULL)
+{//Complete a change: snapshot if asked or if the policy says so, then
+//publish. With no label and no change, nothing is written.
+  if (!label && !MemCmp(new_root->hash,v->root.hash,32))
+    return TRUE;
+  MemCpy(&v->root,new_root,sizeof(CGsPtr));
+  if (label) {
+    if (!GsCommitAppend(v,label,FALSE))
+      return FALSE;
+  } else if (v->policy&GS_POLICY_EVERY_WRITE)
+    if (!GsCommitAppend(v,"",TRUE))
+      return FALSE;
+  GsHeadWrite(v);
+  return TRUE;
+}
+
+Bool GsChange(CGsVol *v,U8 *path,CGsEntry *leaf)
+{//Apply one tree edit as a transaction; on failure the volume is untouched.
+  CGsPtr new_root,old_root,old_commit;
+  I64 old_tail=v->tail;
+  MemCpy(&old_root,&v->root,sizeof(CGsPtr));
+  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
+  if (GsEdit(v,&v->root,path,leaf,&new_root) && GsFinish(v,&new_root))
+    return TRUE;
+  v->tail=old_tail;
+  MemCpy(&v->root,&old_root,sizeof(CGsPtr));
+  MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
+  return FALSE;
+}
+
+public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
+{//Write a whole file. Files named *.Z are compressed, as TempleOS does.
+  CGsEntry e,old;
+  CGsPtr p;
+  CArcCompress *arc=NULL;
+  I64 old_tail=v->tail;
+  Bool res=FALSE;
+  MemSet(&e,0,sizeof(CGsEntry));
+  e.attr=RS_ATTR_CONTIGUOUS;
+  if (IsDotZ(path)) {
+    arc=CompressBuf(buf,size);
+    buf=arc;
+    size=arc->compressed_size;
+    e.attr|=RS_ATTR_COMPRESSED;
+  }
+  Sha256(buf,size,e.hash);
+  if (GsFind(v,path,&old) && *old.name && !(old.attr&RS_ATTR_DIR) &&
+	old.size==size && !MemCmp(old.hash,e.hash,32))
+    res=TRUE;	//Same contents already there: nothing to do.
+  else if (GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
+    e.addr=p.addr;
+    e.size=size;
+    e.datetime=Now;
+    res=GsChange(v,path,&e);
+    if (!res)
+      v->tail=old_tail;
+  }
+  Free(arc);
+  return res;
+}
+
+public Bool GsDel(CGsVol *v,U8 *path)
+{//Remove a file or a whole directory.
+  if (GsChange(v,path,NULL))
+    return TRUE;
+  "GlassSea: can't delete %s\n",path;
+  return FALSE;
+}
+
+public Bool GsMkDir(CGsVol *v,U8 *path)
+{//Make an empty directory (and any missing parents).
+  CGsEntry e;
+  CGsPtr p;
+  I64 old_tail=v->tail;
+  if (GsFind(v,path,&e))
+    return (e.attr&RS_ATTR_DIR)!=0;
+  MemSet(&e,0,sizeof(CGsEntry));
+  e.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+  Sha256("",0,e.hash);
+  if (!GsAppend(v,GS_TREE,"",0,e.hash,&p))
+    return FALSE;
+  e.addr=p.addr;
+  e.datetime=Now;
+  if (GsChange(v,path,&e))
+    return TRUE;
+  v->tail=old_tail;
+  return FALSE;
+}
+
+public Bool GsSnap(CGsVol *v,U8 *name)
+{//Take a named snapshot of the current files.
+  CGsPtr old_commit;
+  I64 old_tail=v->tail;
+  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
+  if (GsFinish(v,&v->root,name))
+    return TRUE;
+  v->tail=old_tail;
+  MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
+  return FALSE;
+}
+
+public U0 GsPolicySet(CGsVol *v,I64 policy)
+{//0=snapshot on request, GS_POLICY_EVERY_WRITE=snapshot after every write.
+  if (v->writable) {
+    v->policy=policy;
+    GsHeadWrite(v);
+  }
+}
+
+public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root)
+{//ref is "head", a snapshot name, or "~N" for the Nth snapshot back.
+  CGsPtr p;
+  CGsCommit *c;
+  I64 i=0,want=-1;
+  Bool found=FALSE;
+  if (!ref || !StrCmp(ref,"head")) {
+    MemCpy(root,&v->root,sizeof(CGsPtr));
+    return TRUE;
+  }
+  if (*ref=='~')
+    want=Str2I64(ref+1);
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  while (p.addr && !found) {
+    if (!(c=GsLoad(v,&p,GS_COMMIT)))
+      return FALSE;
+    if (i==want || (want<0 && !StrCmp(c->name,ref))) {
+      MemCpy(root,&c->root,sizeof(CGsPtr));
+      found=TRUE;
+    }
+    MemCpy(&p,&c->parent,sizeof(CGsPtr));
+    Free(c);
+    i++;
+  }
+  if (!found)
+    "GlassSea: no snapshot matches '%s'\n",ref;
+  return found;
+}
+
+public Bool GsRollback(CGsVol *v,U8 *ref)
+{//Make a snapshot's files current again. The state being left is
+//snapshotted first, so a rollback can itself be rolled back.
+  CGsPtr target,old_root,old_commit;
+  CGsCommit *c;
+  I64 old_tail=v->tail;
+  Bool saved=FALSE;
+  if (!GsResolve(v,ref,&target))
+    return FALSE;
+  if (!MemCmp(target.hash,v->root.hash,32))
+    return TRUE;
+  MemCpy(&old_root,&v->root,sizeof(CGsPtr));
+  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
+  if (v->commit.addr && (c=GsLoad(v,&v->commit,GS_COMMIT))) {
+    saved=!MemCmp(c->root.hash,v->root.hash,32);
+    Free(c);
+  }
+  if (!saved && !GsCommitAppend(v,"before rollback",TRUE)) {
+    v->tail=old_tail;
+    MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
+    return FALSE;
+  }
+  MemCpy(&v->root,&target,sizeof(CGsPtr));
+  GsHeadWrite(v);
+  return TRUE;
+}
+
+U8 *gs_diff_out=NULL;	//If set, GsDiff appends here instead of printing.
+
+U0 GsDiffLine(U8 *kind,U8 *prefix,CGsEntry *e)
+{
+  U8 *slash="";
+  if ((e->attr&RS_ATTR_DIR) && *kind!='M')
+    slash="/";
+  if (gs_diff_out)
+    CatPrint(gs_diff_out,"%s %s%s%s\n",kind,prefix,e->name,slash);
+  else
+    "%s %s%s%s\n",kind,prefix,e->name,slash;
+}
+
+U0 GsDiffTree(CGsVol *v,CGsPtr *a,CGsPtr *b,U8 *prefix)
+{//Same hash means same contents, so identical subtrees are never opened.
+  CGsEntry *ea,*eb;
+  CGsPtr pa,pb;
+  U8 *ta,*tb,*sub;
+  I64 i=0,j=0,na=a->size/128,nb=b->size/128,cmp;
+  if (!MemCmp(a->hash,b->hash,32))
+    return;
+  ta=GsLoad(v,a,GS_TREE);
+  tb=GsLoad(v,b,GS_TREE);
+  if (ta && tb) {
+    ea=ta;
+    eb=tb;
+    while (i<na || j<nb) {
+      if (i>=na)
+	cmp=1;
+      else if (j>=nb)
+	cmp=-1;
+      else
+	cmp=StrCmp(ea[i].name,eb[j].name);
+      if (cmp<0)
+	GsDiffLine("D",prefix,&ea[i++]);
+      else if (cmp>0)
+	GsDiffLine("A",prefix,&eb[j++]);
+      else {
+	if ((ea[i].attr&RS_ATTR_DIR) && (eb[j].attr&RS_ATTR_DIR)) {
+	  GsEntryPtr(&ea[i],&pa);
+	  GsEntryPtr(&eb[j],&pb);
+	  sub=MStrPrint("%s%s/",prefix,ea[i].name);
+	  GsDiffTree(v,&pa,&pb,sub);
+	  Free(sub);
+	} else if (MemCmp(ea[i].hash,eb[j].hash,32) ||
+	      ((ea[i].attr^eb[j].attr)&RS_ATTR_DIR))
+	  GsDiffLine("M",prefix,&eb[j]);
+	i++;
+	j++;
+      }
+    }
+  }
+  Free(ta);
+  Free(tb);
+}
+
+public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
+{//Show what changed from a to b: A=added, D=deleted, M=modified.
+  CGsPtr a,b;
+  if (GsResolve(v,ref_a,&a) && GsResolve(v,ref_b,&b))
+    GsDiffTree(v,&a,&b,"");
+}
+
+public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
+{//Create a new, empty volume file and open it for writing.
+//On FAT32 the name must end in ".C" so the file is contiguous.
+  CFile *f;
+  CGsBoot *boot;
+  CGsHdr *hdr;
+  CGsHead *h;
+  U8 *zero;
+  I64 i;
+  if (blocks<32)
+    return NULL;
+  if (!(f=FOpen(filename,"wc",blocks))) {
+    "GlassSea: can't create %s\n",filename;
+    return NULL;
+  }
+  zero=CAlloc(512);
+  for (i=0;i<=16;i++)
+    FBlkWrite(f,zero,i,1);
+  Free(zero);
+  boot=CAlloc(512);
+  boot->jump[0]=0xEB;
+  boot->jump[1]=0xFE;
+  boot->jump[2]=0x90;
+  boot->signature=0x47;
+  MemCpy(boot->magic,"GLASSSEA",8);
+  boot->version=1;
+  boot->blocks=blocks;
+  boot->log_start=16;
+  boot->unique_id=GetTSC^Now;
+  boot->created=Now;
+  boot->sig2=0xAA55;
+  FBlkWrite(f,boot,0,1);
+  Free(boot);
+  hdr=CAlloc(512);	//The first root: an empty directory.
+  MemCpy(hdr->magic,"GSOBJECT",8);
+  hdr->type=GS_TREE;
+  hdr->seq=1;
+  Sha256("",0,hdr->hash);
+  Sha256(hdr,64,hdr->hdr_check);
+  FBlkWrite(f,hdr,16,1);
+  h=CAlloc(512);
+  MemCpy(h->magic,"GSHEAD",6);
+  h->seq=1;
+  h->tail=17;
+  h->root.addr=16;
+  MemCpy(h->root.hash,hdr->hash,32);
+  h->policy=policy;
+  Sha256(h,480,h->check);
+  FBlkWrite(f,h,1,1);
+  Free(hdr);
+  Free(h);
+  FClose(f);
+  return GsOpen(filename,TRUE);
 }

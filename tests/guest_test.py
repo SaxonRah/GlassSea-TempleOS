@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Run the HolyC GlassSea code inside the TempleOS VM and compare what it sees
-with what the reference implementation sees.
+"""Run the HolyC GlassSea code inside the TempleOS VM and check it against the
+reference implementation.
 
 Needs the VM running and sitting at a command prompt (vm.py start, press 1,
 answer the tour question). Then:   python tests/guest_test.py
 
+Part 1 (read): the guest reads a volume made on the host; every hash, file and
+directory it reports must match the host's view.
+Part 2 (write): the guest formats and changes volumes on C:; the host pulls
+them out, runs `glasssea.py check` on each, and compares their contents.
+
   --tree DIR     also import a host folder (for example the extracted TempleOS
-                 source) so the guest verifies a realistically sized volume
-  --timeout N    seconds to wait for the guest (default 300)
+                 source) into the part 1 volume
+  --timeout N    seconds to wait for each part (default 300)
 """
 import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import glasssea as gs
-import redsea
+
+FAILS = []
 
 
 def tool(name, *args, check=True):
@@ -22,6 +28,142 @@ def tool(name, *args, check=True):
     if check and r.returncode:
         sys.exit(f"{name} {' '.join(args)} failed:\n{r.stderr.decode(errors='replace')}")
     return r
+
+
+def text(r):
+    return r.stdout.decode("latin-1").replace("\r\n", "\n")
+
+
+def expect(what, got, want):
+    if got != want:
+        FAILS.append(what)
+        print(f"  FAIL {what}\n    got:  {got!r}\n    want: {want!r}")
+
+
+def run_guest(script, outfile, run_id, work, timeout):
+    """Type an #include into the guest and wait for its result file."""
+    tool("vm.py", "type", f"DskChg('T');#include \"T:/{script}\";\\n")
+    got, start = "", time.time()
+    while time.time() < start + timeout:
+        time.sleep(3)
+        r = tool("redsea.py", "cat", "vm", f"Home/{outfile}", check=False)
+        got = r.stdout.decode("latin-1")
+        if r.returncode == 0 and got.startswith(f"RUN {run_id}\n") and got.rstrip().endswith("DONE"):
+            return got, time.time() - start
+    shot = os.path.join(work, "timeout.png")
+    tool("vm.py", "shot", shot, check=False)
+    sys.exit(f"no result from the guest after {timeout}s; screenshot: {shot}\nlast output:\n{got}")
+
+
+def pull(name, work):
+    """Copy a file out of the running guest's C:/Home."""
+    path = os.path.join(work, name)
+    with open(path, "wb") as f:
+        f.write(tool("redsea.py", "cat", "--raw", "vm", f"Home/{name}").stdout)
+    return path
+
+
+def healthy(what, vol):
+    r = tool("glasssea.py", "check", vol, check=False)
+    if r.returncode:
+        FAILS.append(what)
+        print(f"  FAIL {what}: glasssea.py check\n{text(r)}")
+
+
+def cat(vol, path, at="head"):
+    r = tool("glasssea.py", "cat", vol, path, "--at", at, check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def names(vol, at="head"):
+    out = text(tool("glasssea.py", "ls", vol, "-r", "--at", at))
+    return [line.split()[-1] for line in out.splitlines()]            # date time size hash name
+
+
+def part_read(args, run_id, work, vol, files):
+    v = gs.Volume(vol)
+    want = [f"RUN {run_id}"]
+    pat = bytes((i * 7) & 0xFF for i in range(1000))
+    for label, data in (("empty", b""), ("abc", b"abc"), ("pat55", pat[:55]), ("pat56", pat[:56]),
+                        ("pat64", pat[:64]), ("pat1000", pat)):
+        want.append(f"SHA {label} {hashlib.sha256(data).hexdigest()}")
+    want.append(f"HEAD {v.seq} {v.tail} {v.root[2].hex()}")
+    for path, e in v.walk(v.root):
+        want.append(f"D {path} {e.hash.hex()}" if e.is_dir else f"F {path} {e.size} {e.hash.hex()}")
+    for path in ("/Hello.HC", "Sub/Note.TXT", "/Sub/Packed.TXT.Z", "/Empty.TXT"):
+        data = files[path.lstrip("/")]
+        want.append(f"TEXT {path} {len(data)} [{data.decode()}]")
+    want += ["EXE 42", "DONE"]
+    v.f.close()
+    got, secs = run_guest("GsTest", "GsOut.TXT", run_id, work, args.timeout)
+    if got == "\n".join(want) + "\n":
+        print(f"read:  guest and host agree on {len(want)} lines ({secs:.0f}s)")
+        return
+    FAILS.append("read")
+    print("read:  FAIL, guest output differs from the reference implementation")
+    got_lines = got.split("\n")
+    for line in want:
+        if line not in got_lines:
+            print("  missing:   ", line)
+    for line in got_lines:
+        if line and line not in want:
+            print("  unexpected:", line)
+
+
+def part_write(args, run_id, work):
+    got, secs = run_guest("GsWTest", "GsWOut.TXT", run_id, work, args.timeout)
+    lines = got.split("\n")
+    fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
+    before = len(FAILS)
+    big = bytes((i * 13) & 0xFF for i in range(70000))
+    para = b"GlassSea is a sea of glass. " * 200
+
+    w = pull("GsW.BIN.C", work)                           # formatted and written entirely by the guest
+    healthy("guest-made volume", w)
+    v = gs.Volume(w)
+    expect("W head", fact.get("W"), f"{v.seq} {v.tail} {v.root[2].hex()}")
+    expect("W snapshots", [c["name"] for c in v.commits()], ["", "", "two", "one"])
+    expect("W policy", v.policy, 0)
+    v.f.close()
+    expect("W files at head", names(w), ["A.TXT", "Dir/", "Dir/Big.BIN", "Dir/Sub/", "Dir/Sub/B.HC",
+                                         "Dir/Text.TXT.Z", "Z.TXT"])
+    expect("W files at two", names(w, "two"), ["A.TXT", "Dir/", "Dir/Big.BIN", "Dir/Sub/", "Dir/Sub2/",
+                                               "Dir/Sub2/C.TXT", "Dir/Text.TXT.Z", "New/", "New/Empty/"])
+    expect("A.TXT", cat(w, "A.TXT"), b"alpha")
+    expect("A.TXT at two", cat(w, "A.TXT", "two"), b"beta")
+    expect("B.HC", cat(w, "Dir/Sub/B.HC"), b"I64 gs_w_probe=7;\n")
+    expect("Big.BIN", cat(w, "Dir/Big.BIN") == big, True)
+    expect("Text.TXT.Z (compressed by the guest)", cat(w, "Dir/Text.TXT.Z") == para, True)
+    expect("Z.TXT", cat(w, "Z.TXT"), b"post")
+    expect("P.TXT in the first automatic snapshot", cat(w, "P.TXT", "~1"), b"p")
+    expect("Q.TXT in the second automatic snapshot", cat(w, "Q.TXT", "~0"), b"q")
+    guest_diff = lines[lines.index("DIFF") + 1:lines.index("ENDDIFF")] if "DIFF" in lines and "ENDDIFF" in lines else None
+    expect("diff one..two", guest_diff, text(tool("glasssea.py", "diff", w, "one", "two")).splitlines())
+    expect("unchanged write is a no-op", fact.get("NOOP"), "1")
+    expect("rollback", fact.get("AFTERROLLBACK"), "[alpha]")
+    expect("deleting a missing file fails", fact.get("DELMISSING"), "0")
+    expect("guest reads back its own .Z file", fact.get("ZREAD"), f"{len(para)} {hashlib.sha256(para).hexdigest()}")
+    expect("read-only volume refuses writes", fact.get("READONLY"), "0")
+
+    f = pull("GsF.BIN.C", work)                           # too small for the big file
+    healthy("full volume", f)
+    v = gs.Volume(f)
+    expect("F head", fact.get("F"), f"{v.seq} {v.tail} {v.root[2].hex()}")
+    v.f.close()
+    expect("full: big write refused, small one accepted", fact.get("FULL"), "0 1")
+    expect("full: files", names(f), ["Small.TXT"])
+
+    h = pull("GsH.BIN.C", work)                           # made by the host, then changed by the guest
+    healthy("host-made volume after guest writes", h)
+    v = gs.Volume(h)
+    expect("H head", fact.get("H"), f"{v.seq} {v.tail} {v.root[2].hex()}")
+    expect("H snapshots", [c["name"] for c in v.commits()], ["guest", "second", "first"])
+    v.f.close()
+    expect("Guest.TXT", cat(h, "Guest.TXT"), b"from guest")
+    expect("Hello.HC still there", cat(h, "Hello.HC"), b"I64 gs_exe_probe=6*7;\n")
+    expect("no guest file in the earlier snapshot", cat(h, "Guest.TXT", "second"), None)
+    if len(FAILS) == before:
+        print(f"write: three guest-written volumes pass check and match expectations ({secs:.0f}s)")
 
 
 def main():
@@ -53,59 +195,23 @@ def main():
         tool("glasssea.py", "put", vol, args.tree, "Tree")
     tool("glasssea.py", "snap", vol, "second")
 
-    v = gs.Volume(vol)
-    expect = [f"RUN {run_id}"]
-    pat = bytes((i * 7) & 0xFF for i in range(1000))
-    for label, data in (("empty", b""), ("abc", b"abc"), ("pat55", pat[:55]), ("pat56", pat[:56]),
-                        ("pat64", pat[:64]), ("pat1000", pat)):
-        expect.append(f"SHA {label} {hashlib.sha256(data).hexdigest()}")
-    expect.append(f"HEAD {v.seq} {v.tail} {v.root[2].hex()}")
-    for path, e in v.walk(v.root):
-        expect.append(f"D {path} {e.hash.hex()}" if e.is_dir else f"F {path} {e.size} {e.hash.hex()}")
-    for path in ("/Hello.HC", "Sub/Note.TXT", "/Sub/Packed.TXT.Z", "/Empty.TXT"):
-        data = files[path.lstrip("/")]
-        expect.append(f"TEXT {path} {len(data)} [{data.decode()}]")
-    expect += ["EXE 42", "DONE"]
-    v.f.close()
-
     for n in ("Sha256.HC", "GlassSea.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
-    shutil.copy(os.path.join(ROOT, "tests", "guest", "GsTest.HC"), disc)
+    for n in ("GsTest.HC", "GsWTest.HC"):
+        shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
         f.write(f"#define GS_RUN_ID {run_id}\n")
     iso = os.path.join(work, "gstest.iso")
     tool("redsea.py", "mkiso", iso, disc)
     tool("vm.py", "cd", iso)
-    tool("vm.py", "type", "DskChg('T');#include \"T:/GsTest\";\\n")
 
-    got, start = "", time.time()
-    deadline = start + args.timeout
-    while time.time() < deadline:
-        time.sleep(3)
-        r = tool("redsea.py", "cat", "vm", "Home/GsOut.TXT", check=False)
-        got = r.stdout.decode("latin-1")
-        if r.returncode == 0 and got.startswith(f"RUN {run_id}\n") and got.rstrip().endswith("DONE"):
-            break
-    else:
-        shot = os.path.join(work, "timeout.png")
-        tool("vm.py", "shot", shot, check=False)
-        sys.exit(f"no result from the guest after {args.timeout}s; screenshot: {shot}\nlast output:\n{got}")
-
-    got_lines = got.split("\n")
-    text = "\n".join(expect) + "\n"
-    if got == text:
-        print(f"PASS: guest and host agree on {len(expect)} lines ({time.time() - start:.0f}s)")
-        shutil.rmtree(work, ignore_errors=True)
-        return
-    print("FAIL: guest output differs from the reference implementation")
-    for line in expect:
-        if line not in got_lines:
-            print("  missing:   ", line)
-    for line in got_lines:
-        if line and line not in expect:
-            print("  unexpected:", line)
-    print("kept:", work)
-    sys.exit(1)
+    part_read(args, run_id, work, vol, files)
+    part_write(args, run_id, work)
+    if FAILS:
+        print(f"FAIL ({len(FAILS)} problem(s)); files kept in {work}")
+        sys.exit(1)
+    print("PASS")
+    shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":
