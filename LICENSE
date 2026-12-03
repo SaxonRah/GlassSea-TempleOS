@@ -1,0 +1,14 @@
+GlassSea-TempleOS is public domain.
+
+Everything in this repository, and everything it adds to the disc it builds
+(the GlassSea file system, its kernel patch, installer, tools, tests and
+documentation), should be considered public domain. Use it, change it, and
+pass it on, for any purpose, without asking and without conditions.
+
+Where the law does not recognise a dedication to the public domain, everyone
+is granted permission to do all of the above, forever and at no charge.
+
+It comes with no warranty of any kind.
+
+TempleOS itself is the work of Terry A. Davis, who placed it in the public
+domain. This project follows his example.
