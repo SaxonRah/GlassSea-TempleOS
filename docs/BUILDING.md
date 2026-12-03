@@ -30,7 +30,8 @@ DLL in QEMU's folder.
    way TempleOS's own `DoDistro` does: compile a CD kernel, gather the file
    tree, write a RedSea ISO. The tree is TempleOS as installed, plus
    `/GlassSea`, with `GlassSea/GsInstall.HC` in place of TempleOS's installer
-   and one line added to `MakeHome.HC` to load GlassSea at start-up. The
+   and two lines added to `MakeHome.HC`: one to load GlassSea at start-up, one
+   to record that start-up finished. The
    result is copied out to `build/TempleOS-GlassSea.ISO`, about 17 MB.
 4. **Test.** `tests/disc_test.py` installs from the new disc into a blank VM
    called `test` and tests the installed system ([TESTING.md](TESTING.md)).

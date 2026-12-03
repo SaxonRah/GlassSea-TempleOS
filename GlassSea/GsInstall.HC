@@ -11,20 +11,6 @@
 //It finds the hard disk and CD drive by itself, as TempleOS's installer does
 //for virtual machines.
 
-//The live disc starts its terminals, and so this file, before start-up has
-//finished loading GlassSea into Adam.  Wait for it.
-I64 gsi_wait;
-gsi_wait=0;
-"\nLoading GlassSea ";
-while (!HashFind("gs_loaded",adam_task->hash_table,-1) && gsi_wait++<1200) {
-  if (!(gsi_wait%10))
-    '.';
-  Sleep(100);
-};;
-if (!HashFind("gs_loaded",adam_task->hash_table,-1))
-  Adam("#include \"::/GlassSea/GsLoad\"");;
-'\n';;
-
 I64 gsi_layout,	//0=GlassSea plus rescue partition, 1=GlassSea only
     gsi_rescue,	//Rescue partition, percent of the disk
     gsi_policy,	//0=snapshots on request, 1=after every write, 2=after each good boot

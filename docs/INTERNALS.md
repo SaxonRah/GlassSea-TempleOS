@@ -46,6 +46,8 @@ does not check hashes.
 
 The pointers are filled in later in the boot, when `GsLoad.HC` loads the
 library and driver into the Adam task. From then on the drive is writable.
+`MakeHome.HC` includes it just before `HomeSys.HC`, which is what opens the
+terminals, so nothing a user or `Once.HC` runs ever sees the read-only stage.
 Because the driver is ordinary loaded HolyC, it can be edited and loaded
 again without rebuilding the kernel; mounted drives are handed to the new
 copy. It lives in Adam because the kernel calls into it from every task, so
@@ -68,7 +70,8 @@ Block 3 holds the same idea for files: whether a boot is pending, and the
 root of the last state that booted. The in-kernel reader mounts that root
 instead of the newest when the previous boot never finished.
 
-`GsBootOk`, the last line of `GsLoad.HC`, clears both marks. It is also where
+`GsBootOk` clears both marks. `MakeHome.HC` calls it after `HomeSys.HC`, so a
+start-up file that does not compile stops the boot before it is reached. It is also where
 a fall-back is made permanent and reported ([RECOVERY.md](RECOVERY.md)).
 
 ## Writing

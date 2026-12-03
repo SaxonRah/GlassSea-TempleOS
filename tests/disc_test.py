@@ -282,8 +282,9 @@ def main():
 
     tool("vm.py", "boot", "--drive", "C")
     guest("if (blkdev.boot_drv_let=='C' && Let2Drv(':')->fs_type==FSt_GLASSSEA && GsVol('C') && "
-          'FileFind("C:/.snap/installed/StartOS.HC.Z")) @DONE@',
-          "the installed system is not running from GlassSea, or its first snapshot cannot be read under /.snap")
+          'FileFind("C:/.snap/installed/StartOS.HC.Z") && FileFind("C:/Home/Registry.HC.Z")) @DONE@',
+          "the installed system is not running from GlassSea, or its first snapshot cannot be read under /.snap, "
+          "or the drive was not writable yet when the first terminal started (no registry file)")
     path = healthy("after installing")
     log = tool("glasssea.py", "log", path).stdout.decode(errors="replace")
     if "installed" not in log:
