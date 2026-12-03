@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """kpatch.py - produce the patched TempleOS kernel sources GlassSea needs.
 
-  kpatch.py TempleOS.ISO OUTDIR
+  kpatch.py TempleOS.ISO OUTDIR [TAG]
+
+(gs_install.py runs this and everything after it for you.)
 
 Reads the stock V5.03 kernel sources out of the ISO, applies the edits below,
 and writes only the changed files to OUTDIR/Kernel/..., together with a copy
@@ -153,13 +155,15 @@ DirMk("C:/GlassSea");
 Copy("T:/GlassSea/*","C:/GlassSea");
 @COPIES@
 GsKRebuild;
+FileWrite("C:/Home/GsKDone.TXT","@TAG@",StrLen("@TAG@"));
 "\\nGlassSea kernel patch installed.Reboot to use it.\\n";
 '''
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     iso, out = sys.argv[1], sys.argv[2]
+    tag = sys.argv[3] if len(sys.argv) == 4 else "done"    # written to C:/Home/GsKDone.TXT when a script finishes
     v = redsea.Volume(iso)
     try:
         for name in FILES:
@@ -175,13 +179,14 @@ def main():
     for n in sorted(os.listdir(lib)):
         shutil.copy(os.path.join(lib, n), os.path.join(out, "GlassSea", n))
     with open(os.path.join(out, "GsKInst.HC"), "w", newline="\n") as f:
-        f.write(INSTALL.replace("@COPIES@", "\n".join(f'GsKCopy("{n}");' for n in FILES)))
+        f.write(INSTALL.replace("@COPIES@", "\n".join(f'GsKCopy("{n}");' for n in FILES)).replace("@TAG@", tag))
     undo = INSTALL[INSTALL.index("U0 GsKRebuild()"):INSTALL.index('DirMk("C:/Kernel/Stock");')]
     with open(os.path.join(out, "GsKUndo.HC"), "w", newline="\n") as f:
         f.write("//Puts back the stock kernel files saved by GsKInst and rebuilds the kernel.\n"
                 "//Made by kpatch.py. Run:  #include \"T:/GsKUndo\";  then reboot.\n\n" + undo
                 + "".join(f'Copy("C:/Kernel/Stock/{n}.Z","C:/Kernel/{n}.Z");\n' for n in FILES)
-                + 'GsKRebuild;\n"\\nStock kernel restored.Reboot to use it.\\n";\n')
+                + f'GsKRebuild;\nFileWrite("C:/Home/GsKDone.TXT","{tag}",{len(tag)});\n'
+                + '"\\nStock kernel restored.Reboot to use it.\\n";\n')
     print(f"{len(FILES)} patched kernel files, GsKInst.HC and GsKUndo.HC written to {out}")
 
 
