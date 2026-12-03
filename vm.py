@@ -2,8 +2,9 @@
 """vm.py - run and script a TempleOS VM under QEMU (stdlib only; Windows, Linux, macOS).
 
   vm.py install [--headless]   boot the ISO with a fresh disk attached (run the installer)
-  vm.py start [--headless]     boot from the installed disk
+  vm.py start [--headless] [--cd X]  boot from the installed disk
   vm.py status | stop | reset
+  vm.py cd disc.iso            swap the CD (then DskChg('T'); in the guest)
   vm.py shot out.png           screenshot the guest display
   vm.py type "Dir;\\n"          type text into the guest (\\n = Enter)
   vm.py key ctrl-alt-c         press one key combo (QEMU qcode names)
@@ -14,7 +15,8 @@
 
 Control goes through QMP on 127.0.0.1:TOS_QMP_PORT (default 4444), so any of
 this can be driven from other scripts. The guest's COM1 is on TOS_SERIAL_PORT
-(default 4445). Other env: TOS_ISO, TOS_DISK, TOS_MEM (MB), TOS_CPUS,
+(default 4445), and the live disk is served read-only over NBD on
+TOS_NBD_PORT (default 4446) for redsea.py. Other env: TOS_ISO, TOS_DISK, TOS_MEM (MB), TOS_CPUS,
 TOS_DISK_SIZE, TOS_ACCEL (e.g. whpx, kvm, hvf, tcg), TOS_AUDIO (e.g. dsound, pa),
 TOS_QEMU_DIR (folder holding qemu-system-x86_64).
 """
@@ -27,6 +29,7 @@ E = os.environ.get
 DISK = E("TOS_DISK", os.path.join(HERE, "disk", "temple.qcow2"))
 MEM, CPUS, DISK_SIZE = E("TOS_MEM", "2048"), E("TOS_CPUS", "2"), E("TOS_DISK_SIZE", "2G")
 QMP_PORT, SERIAL_PORT = int(E("TOS_QMP_PORT", "4444")), int(E("TOS_SERIAL_PORT", "4445"))
+NBD_PORT = int(E("TOS_NBD_PORT", "4446"))
 LOG = os.path.join(RUN, "qemu.log")
 
 SYMS = {" ": "spc", "\n": "ret", "\t": "tab", "-": "minus", "=": "equal",
@@ -126,14 +129,15 @@ def launch(a, install):
     accel = E("TOS_ACCEL") or ("kvm" if os.path.exists("/dev/kvm") else "tcg")
     cmd = [qemu, "-name", "TempleOS", "-machine", "pc",
            "-accel", accel, "-m", MEM, "-smp", CPUS, "-rtc", "base=localtime",
-           "-drive", f"file={DISK},format=qcow2,if=ide,index=0,media=disk",
+           "-drive", f"file={DISK},format=qcow2,if=ide,index=0,media=disk,node-name=disk0",
            "-audiodev", f"{E('TOS_AUDIO', 'none')},id=snd", "-machine", "pcspk-audiodev=snd",
            "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",
            "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off"]
     if a.headless:
         cmd += ["-display", "none"]
-    if iso:
-        cmd += ["-drive", f"file={iso},format=raw,if=ide,index=1,media=cdrom,readonly=on"]
+    cd = getattr(a, "cd", None) or iso
+    if cd:
+        cmd += ["-drive", f"file={cd},format=raw,if=ide,index=1,media=cdrom,readonly=on,id=cd0"]
     cmd += ["-boot", "once=d" if install else "c"]   # once=d: the installer's reboot lands on the disk
     if a.fg:                               # debugging: QEMU owns this console until it exits
         print(subprocess.list2cmdline(cmd))
@@ -146,6 +150,7 @@ def launch(a, install):
     deadline = time.time() + 30
     while time.time() < deadline and proc.poll() is None:
         if running():
+            export_disk(Qmp())
             return print(f"started (pid {proc.pid}); control on 127.0.0.1:{QMP_PORT}")
         time.sleep(0.1)
     rc = proc.poll()
@@ -161,6 +166,12 @@ def launch(a, install):
          f"QEMU exited with code {rc} (0x{rc & 0xFFFFFFFF:08X})") +
         f"\n--- command ---\n{subprocess.list2cmdline(cmd)}\n--- output ---\n{open(LOG).read() or '(none)'}"
         "\nRe-run with --fg to see QEMU's own messages in this console.")
+
+
+def export_disk(q):
+    """Serve the live disk read-only over NBD so redsea.py can read it while the VM runs."""
+    q.cmd("nbd-server-start", addr={"type": "inet", "data": {"host": "127.0.0.1", "port": str(NBD_PORT)}})
+    q.cmd("block-export-add", type="nbd", id="disk0-export", **{"node-name": "disk0"}, name="disk0")
 
 
 def type_text(q, text):
@@ -194,9 +205,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="c", required=True)
     s = sub.add_parser("install"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--force", action="store_true")
-    s = sub.add_parser("start"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true")
+    s = sub.add_parser("start"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--cd", help="disc image to insert instead of TempleOS.ISO")
     for n in ("status", "stop", "reset"):
         sub.add_parser(n)
+    sub.add_parser("cd").add_argument("path")
     sub.add_parser("shot").add_argument("path")
     sub.add_parser("type").add_argument("text")
     sub.add_parser("key").add_argument("combo")
@@ -217,6 +229,8 @@ def main():
             pass
     elif a.c == "reset":
         q.cmd("system_reset")
+    elif a.c == "cd":                      # swap the disc; in the guest run DskChg('T');
+        q.cmd("blockdev-change-medium", device="cd0", filename=os.path.abspath(a.path), format="raw")
     elif a.c == "shot":
         q.shot(a.path)
     elif a.c == "type":
