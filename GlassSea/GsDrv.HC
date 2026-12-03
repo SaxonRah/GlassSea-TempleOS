@@ -407,7 +407,7 @@ U0 GsAttachAll()
 }
 
 public U0 GsBootOk()
-{//Called when start-up has finished (the last line of GsLoad.HC). If
+{//Called when start-up has finished (by MakeHome.HC, after HomeSys.HC). If
 //TempleOS booted from GlassSea, record that this state boots, so a later
 //boot that fails can come back to it. After a fall-back, say what happened.
   CDrv *dv=Let2Drv(':',FALSE);

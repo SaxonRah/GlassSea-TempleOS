@@ -7,21 +7,37 @@
 //build a CD kernel, gather the tree in /Distro, and write a RedSea ISO. The
 //differences are that the tree carries the GlassSea library, the kernel
 //patch (already in /Kernel), the GlassSea installer in place of TempleOS's,
-//and a start-up file that loads GlassSea.
+//and a start-up file (MakeHome.HC) that loads GlassSea.
 
-U0 GsDistroHome(U8 *name)
-{//Add the line that loads GlassSea to a MakeHome.HC.
-  U8 *buf=FileRead(name),*p,*res;
-  if (buf && !StrFind("GlassSea",buf)) {
-    if (p=StrFind("Cd(\"..\");;",buf)) {
-      *p=0;
-      res=MStrPrint("%s#include \"::/GlassSea/GsLoad\"\nCd(\"..\");;%s",buf,p+10);
-    } else
-      res=MStrPrint("%s\n#include \"::/GlassSea/GsLoad\"\n",buf);
-    FileWrite(name,res,StrLen(res));
-    Free(res);
+U8 *GsDistroIns(U8 *buf,U8 *before,U8 *line)
+{//A copy of buf with line put in front of the first place before occurs.
+  U8 *p=StrFind(before,buf),*res,ch;
+  if (!p)
+    return NULL;
+  ch=*p;
+  *p=0;
+  res=MStrPrint("%s%s",buf,line);
+  *p=ch;
+  p=MStrPrint("%s%s",res,p);
+  Free(res);
+  return p;
+}
+
+Bool GsDistroHome(U8 *name)
+{//Make a MakeHome.HC load GlassSea: the library before HomeSys.HC, which
+//opens the terminals, and the note that the boot succeeded after it.
+  U8 *buf=FileRead(name),*a=NULL,*b=NULL;
+  Bool res=FALSE;
+  if (buf && !StrFind("GlassSea",buf) &&
+	(a=GsDistroIns(buf,"#include \"~/HomeSys\"","#include \"::/GlassSea/GsLoad\"\n")) &&
+	(b=GsDistroIns(a,"Cd(\"..\");;","GsBootOk;\n"))) {
+    FileWrite(name,b,StrLen(b));
+    res=TRUE;
   }
   Free(buf);
+  Free(a);
+  Free(b);
+  return res;
 }
 
 U0 GsDistroTree(U8 *name)
@@ -68,7 +84,12 @@ public Bool GsDistro(U8 *_out="C:/Tmp/GlassSea.ISO.C")
     Move("/Distro/Adam/AutoComplete/ACDefs.DATA","/Distro/Adam/AutoComplete/ACDefs.DATA.Z");
   Move("/Distro/Misc/OSInstall.HC.Z","/Distro/Misc/OSInstallStock.HC.Z");
   Copy("/GlassSea/GsInstall.HC","/Distro/Misc/OSInstall.HC.Z");
-  GsDistroHome("/Distro/MakeHome.HC.Z");
+  if (!GsDistroHome("/Distro/MakeHome.HC.Z")) {
+    "GsDistro: /MakeHome.HC is not as TempleOS V5.03 has it\n";
+    DelTree("/Distro");
+    Free(out);
+    return FALSE;
+  }
 
   RedSeaISO(out,"/Distro","/Distro" BOOT_DIR_KERNEL_BIN_C);
   DelTree("/Distro");

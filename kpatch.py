@@ -162,12 +162,13 @@ U0 GsKCopy(U8 *name)
 }
 
 U0 GsKHome()
-{//Load GlassSea at every boot: add one line to the home start-up file.
+{//Load GlassSea at every boot: add one line to the home start-up file,
+//ahead of HomeSys.HC, which opens the terminals.
   U8 *buf=FileRead("C:/Home/MakeHome.HC.Z"),*p,*res;
   if (buf && !StrFind("GlassSea",buf)) {
-    if (p=StrFind("Cd(\\"..\\");;",buf)) {
+    if (p=StrFind("#include \\"~/HomeSys\\"",buf)) {
       *p=0;
-      res=MStrPrint("%s#include \\"::/GlassSea/GsLoad\\"\\nCd(\\"..\\");;%s",buf,p+10);
+      res=MStrPrint("%s#include \\"::/GlassSea/GsLoad\\"\\n#%s",buf,p+1);
     } else
       res=MStrPrint("%s\\n#include \\"::/GlassSea/GsLoad\\"\\n",buf);
     FileWrite("C:/Home/MakeHome.HC.Z",res,StrLen(res));
