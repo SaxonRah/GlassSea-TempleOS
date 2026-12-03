@@ -23,6 +23,11 @@ it in [QEMU](https://www.qemu.org/):
     qemu-img create -f qcow2 glasssea.qcow2 2G
     qemu-system-x86_64 -machine pc -m 2048 -smp 2 -rtc base=localtime -drive file=glasssea.qcow2,format=qcow2,if=ide -cdrom TempleOS-GlassSea.ISO -boot once=d
 
+
+```
+SHA256 hash of TempleOS-GlassSea.ISO:
+53998c50ba83e5b238bd581a27dc7d433d18b7002dff2458589eddf40f77372e
+```
 It starts TempleOS from the disc. Answer `y` to "Install onto hard drive",
 pick your settings on the setup page, and reboot when it says so. (Answer `n`
 to look around without installing.) Installing erases the virtual disk. It
