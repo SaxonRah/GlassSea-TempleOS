@@ -9,8 +9,9 @@ crystal" of Revelation 4:6, a sea that never moves.
 
 Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
-exists. Inside TempleOS, a HolyC library reads, writes, snapshots and rolls
-back volumes. Mounting a volume as a drive letter is not done yet.
+exists. Inside TempleOS, a volume can be mounted as a drive letter (with a
+small kernel patch) and read, written, snapshotted and rolled back. Next:
+moving from a file on `C:` to a real partition, then booting from it.
 
 ## Running TempleOS in a VM
 
@@ -65,32 +66,72 @@ Other commands: `ls`, `cat`, `get`, `rm`, `log`, `policy`, `info`. Tests:
 
 ## GlassSea inside TempleOS
 
-`GlassSea/` holds the HolyC side: `Sha256.HC` and `GlassSea.HC`. It is a
-library that works on a volume stored in a file, not yet a drive letter. It
-reads, writes, snapshots, rolls back and diffs, and verifies every hash it
-follows.
+`GlassSea/` holds the HolyC side:
 
-    #include "T:/Sha256"
-    #include "T:/GlassSea"
-    CGsVol *v=GsFmt("C:/Home/Vol.BIN.C",0x80000);   // 256 MB, in 512-byte blocks
-    GsFileWrite(v,"/Notes/Idea.TXT","hello",5);
-    GsSnap(v,"first");
-    GsFileWrite(v,"/Notes/Idea.TXT","changed",7);
-    GsDiff(v,"first");                              // M Notes/Idea.TXT
-    GsRollback(v,"first");
-    GsDir(v,"/Notes");  GsType(v,"/Notes/Idea.TXT");  GsLog(v);
+- `Sha256.HC` and `GlassSea.HC`: the file system as a library over a volume
+  stored in a file (`GsFmt`, `GsOpen`, `GsFileWrite`, `GsSnap`, `GsRollback`,
+  `GsDiff`, `GsLog` and so on). Works on a stock kernel.
+- `GsDrv.HC`: mounts a volume as a drive letter, so `Dir`, `Copy`, `Del`,
+  `Ed`, `FileRead`, `FileWrite` and `#include` work on it. Needs the kernel
+  patch below.
+
+### Installing the kernel patch
+
+TempleOS chooses between RedSea and FAT32 with `switch` statements compiled
+into the kernel, so a third file system needs a rebuilt kernel. `kpatch.py`
+makes the smallest change that allows it: a new type, `FSt_GLASSSEA`, whose
+cases call through function pointers that `GsDrv.HC` fills in after boot. The
+driver itself stays ordinary HolyC you can edit and reload without rebuilding
+the kernel again.
+
+Take a VM snapshot first; a kernel that does not boot is then one command to
+undo. Do this on a freshly booted VM.
+
+    python vm.py snap save before-patch
+    python kpatch.py TempleOS.ISO build/kpatch
+    python redsea.py mkiso build/kpatch.iso build/kpatch
+    python vm.py cd build/kpatch.iso
+    (in TempleOS)  DskChg('T'); #include "T:/GsKInst";
+    python vm.py reset                              # then press 1 at the boot loader
+
+`GsKInst` copies the library to `C:/GlassSea`, saves the stock kernel files in
+`C:/Kernel/Stock`, installs the patched ones and rebuilds the kernel, answering
+the configuration questions the way TempleOS's own VM installer does.
+`#include "T:/GsKUndo";` puts the stock kernel back.
+
+### Using a GlassSea drive
+
+    #include "C:/GlassSea/GsLoad";
+    CGsVol *v=GsFmt("C:/Home/Vol.BIN.C",0x80000);   // once: 256 MB, in 512-byte blocks
     GsClose(v);
+    GsMount("C:/Home/Vol.BIN.C");                   // becomes drive Q
+    Copy("C:/Home/*.HC.Z","Q:/");
+    FileWrite("Q:/Notes.TXT","hello",5);
+    GsSnap(GsVol('Q'),"first");
+    FileWrite("Q:/Notes.TXT","changed",7);
+    GsDiff(GsVol('Q'),"first");                     // M Notes.TXT
+    GsRollback(GsVol('Q'),"first");
+    Type("Q:/Notes.TXT");                           // hello
+    GsUnmount('Q');
 
-A volume that will be written to must be a contiguous file. On TempleOS's
-FAT32 drives that means a name ending in `.C`. Reopen one later with
-`GsOpen("C:/Home/Vol.BIN.C",TRUE)`. Other calls: `GsDel`, `GsMkDir`,
-`GsFileRead`, `GsExe`, `GsPolicySet`.
+Things to know:
+
+- The volume file must be contiguous. On TempleOS's FAT32 drives that means a
+  name ending in `.C`.
+- TempleOS reserves letters Q, R and S for writable file-backed drives, so
+  that is where GlassSea drives appear.
+- Files on a GlassSea drive are written whole. Opening one for block writes
+  (`FOpen` with `"w"`) is refused; block reads work.
+- The drive is not mounted automatically at boot yet.
+
+### Testing
 
 `tests/guest_test.py` checks the HolyC code against the reference
-implementation. With the VM running at a command prompt it runs two parts:
+implementation. With the VM running at a command prompt it runs three parts:
 the guest reads a host-made volume and must report the same hashes and files
-as the host; then the guest formats and changes volumes on `C:`, and the host
-pulls them out, runs `glasssea.py check` on each and compares the contents.
+as the host; the guest formats and changes volumes on `C:`, which the host
+pulls out and checks; and, if the kernel patch is installed, the guest mounts
+a volume as drive Q and uses it through ordinary TempleOS commands.
 
     python tests/guest_test.py
     python tests/guest_test.py --tree src      # also verify the whole TempleOS tree
