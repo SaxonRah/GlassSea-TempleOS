@@ -343,8 +343,9 @@ public CGsEntry *GsTreeP(CGsVol *v,CGsPtr *p,I64 *_n)
   return GsLoad(v,p,GS_TREE);
 }
 
-public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
-{//Look up a path. The root itself comes back as a directory entry.
+public Bool GsFindFrom(CGsVol *v,CGsPtr *root,U8 *path,CGsEntry *res)
+{//Look up a path below a root directory, which need not be the current
+//one. The root itself comes back as a directory entry.
   U8 name[64],*tree;
   CGsEntry *e;
   CGsPtr p;
@@ -352,9 +353,9 @@ public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
   Bool found;
   MemSet(res,0,sizeof(CGsEntry));
   res->attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
-  res->addr=v->root.addr;
-  res->size=v->root.size;
-  MemCpy(res->hash,v->root.hash,32);
+  res->addr=root->addr;
+  res->size=root->size;
+  MemCpy(res->hash,root->hash,32);
   while (TRUE) {
     while (*path=='/')
       path++;
@@ -380,6 +381,11 @@ public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
     if (!found)
       return FALSE;
   }
+}
+
+public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
+{//Look up a path in the current files.
+  return GsFindFrom(v,&v->root,path,res);
 }
 
 public U8 *GsFileRead(CGsVol *v,U8 *path,I64 *_size=NULL,Bool raw=FALSE)
@@ -963,7 +969,7 @@ public U0 GsPolicySet(CGsVol *v,I64 policy)
   }
 }
 
-public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root)
+public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
 {//ref is "head", a snapshot name, or "~N" for the Nth snapshot back.
   CGsPtr p;
   CGsCommit *c;
@@ -987,9 +993,149 @@ public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root)
     Free(c);
     i++;
   }
-  if (!found)
+  if (!found && !quiet)
     "GlassSea: no snapshot matches '%s'\n",ref;
   return found;
+}
+
+//**************** Snapshots as directories ****************
+//Every snapshot can be read as a directory under /.snap, so that Dir, Ed,
+//Copy, #include and Diff work on old versions:
+//
+//  Dir("C:/.snap");  Ed("C:/.snap/installed/Kernel/KMain.HC.Z");
+//
+//A snapshot's directory is named after it, with anything that cannot be in
+//a file name turned into '_'. Where that name is taken by a newer snapshot,
+//or there is no name, "~" and the first digits of the snapshot's hash are
+//added. A path may also use any reference GsResolve() takes, such as "~1".
+///.snap itself is not listed in the root, so nothing that walks the whole
+//drive wanders into history. Nothing under it can be written.
+
+#define GS_SNAP_DIR	".snap"
+#define GS_SNAP_CLUS	1	//Its "cluster": block 1 is a head slot, never a directory
+
+public CGsEntry *GsSnapList(CGsVol *v,I64 *_n)
+{//One directory entry per snapshot, newest first.
+  CGsPtr p;
+  CGsCommit *c;
+  CGsEntry *res=NULL,*e;
+  U8 hex[65],*src;
+  I64 i,j,n=0,max=0,digits;
+  Bool taken;
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  while (p.addr && (c=GsLoad(v,&p,GS_COMMIT))) {
+    if (n==max) {
+      max=2*max+16;
+      e=CAlloc(max*sizeof(CGsEntry));
+      if (res) {
+	MemCpy(e,res,n*sizeof(CGsEntry));
+	Free(res);
+      }
+      res=e;
+    }
+    e=&res[n];
+    e->attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+    e->addr=c->root.addr;
+    e->size=c->root.size;
+    e->datetime=c->datetime;
+    MemCpy(e->hash,c->root.hash,32);
+    src=c->name;
+    for (i=0;i<28 && src[i];i++)
+      if ('0'<=src[i]<='9' || 'A'<=src[i]<='Z' || 'a'<=src[i]<='z' ||
+	    src[i]=='-' || src[i]=='.' && i)
+	e->name[i]=src[i];
+      else
+	e->name[i]='_';
+    e->name[i]=0;
+    Sha256Hex(p.hash,hex);
+    digits=0;
+    do {
+      taken=!*e->name;
+      for (j=0;j<n && !taken;j++)
+	taken=!StrCmp(res[j].name,e->name);
+      if (taken) {//Add (more of) the hash until the name is free
+	digits+=4;
+	if (!i && digits==4) {
+	  StrCpy(e->name,"snap");
+	  i=4;
+	}
+	e->name[i]='~';
+	MemCpy(e->name+i+1,hex,digits);
+	e->name[i+1+digits]=0;
+      }
+    } while (taken && digits<8);
+    MemCpy(&p,&c->parent,sizeof(CGsPtr));
+    Free(c);
+    n++;
+  }
+  *_n=n;
+  return res;
+}
+
+public Bool GsSnapRoot(CGsVol *v,U8 *name,CGsPtr *root,CGsEntry *_e=NULL)
+{//The root directory of the snapshot whose directory under /.snap is name.
+  CGsEntry *e,tmp;
+  I64 i,n;
+  Bool res=FALSE;
+  MemSet(&tmp,0,sizeof(CGsEntry));
+  if (e=GsSnapList(v,&n)) {
+    for (i=0;i<n && !res;i++)
+      if (!StrCmp(e[i].name,name)) {
+	MemCpy(&tmp,&e[i],sizeof(CGsEntry));
+	res=TRUE;
+      }
+    Free(e);
+  }
+  if (res)
+    GsEntryPtr(&tmp,root);
+  else if (StrCmp(name,"head") && StrLen(name)<38 &&
+	(res=GsResolve(v,name,root,TRUE))) {
+    tmp.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+    StrCpy(tmp.name,name);
+    tmp.addr=root->addr;
+    tmp.size=root->size;
+    MemCpy(tmp.hash,root->hash,32);
+  }
+  if (res && _e)
+    MemCpy(_e,&tmp,sizeof(CGsEntry));
+  return res;
+}
+
+public U8 *GsSnapPath(U8 *path)
+{//If path is /.snap or below it, the part after ".snap"; else NULL.
+  while (*path=='/')
+    path++;
+  if (StrNCmp(path,GS_SNAP_DIR,5) || path[5] && path[5]!='/')
+    return NULL;
+  return path+5;
+}
+
+public Bool GsLookup(CGsVol *v,U8 *path,CGsEntry *res)
+{//GsFind() that also understands paths under /.snap.
+  U8 name[64],*rest=GsSnapPath(path);
+  CGsPtr root;
+  I64 i=0;
+  if (!rest)
+    return GsFind(v,path,res);
+  while (*rest=='/')
+    rest++;
+  if (!*rest) {//The .snap directory itself
+    MemSet(res,0,sizeof(CGsEntry));
+    res->attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+    StrCpy(res->name,GS_SNAP_DIR);
+    res->addr=GS_SNAP_CLUS;
+    return TRUE;
+  }
+  while (*rest && *rest!='/' && i<63)
+    name[i++]=*rest++;
+  name[i]=0;
+  if (!GsSnapRoot(v,name,&root,res))
+    return FALSE;
+  while (*rest=='/')
+    rest++;
+  if (!*rest)
+    return TRUE;
+  return GsFindFrom(v,&root,rest,res);
 }
 
 public Bool GsRollback(CGsVol *v,U8 *ref)
@@ -1019,16 +1165,13 @@ public Bool GsRollback(CGsVol *v,U8 *ref)
 
 public Bool GsRestore(CGsVol *v,U8 *path,U8 *ref)
 {//Bring one file back as it was in a snapshot. The rest stays as it is.
-  CGsPtr at,cur,p;
+  CGsPtr at,p;
   CGsEntry e;
   U8 *buf;
   Bool ok;
   if (!v->writable || !GsSync(v) || !GsResolve(v,ref,&at))
     return FALSE;
-  MemCpy(&cur,&v->root,sizeof(CGsPtr));
-  MemCpy(&v->root,&at,sizeof(CGsPtr));
-  ok=GsFind(v,path,&e) && *e.name && !(e.attr&RS_ATTR_DIR);
-  MemCpy(&v->root,&cur,sizeof(CGsPtr));
+  ok=GsFindFrom(v,&at,path,&e) && *e.name && !(e.attr&RS_ATTR_DIR);
   if (!ok) {
     "GlassSea: no file %s in '%s'\n",path,ref;
     return FALSE;
@@ -1292,6 +1435,155 @@ public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
   GsSync(v);	//Compare what is on disk, so write anything pending first
   if (GsResolve(v,ref_a,&a) && GsResolve(v,ref_b,&b))
     GsDiffTree(v,&a,&b,"");
+}
+
+//**************** Line by line ****************
+
+U8 *GsTextAt(CGsVol *v,CGsPtr *root,U8 *path)
+{//A file below a root as zero-terminated text, expanded if it is a .Z file.
+//NULL if it is not there.
+  CGsEntry e;
+  CGsPtr p;
+  U8 *buf,*buf2;
+  if (!GsFindFrom(v,root,path,&e) || !*e.name || e.attr&RS_ATTR_DIR)
+    return NULL;
+  GsEntryPtr(&e,&p);
+  if ((buf=GsLoad(v,&p,GS_BLOB)) && IsDotZ(e.name)) {
+    buf2=ExpandBuf(buf);
+    Free(buf);
+    buf=buf2;
+  }
+  return buf;
+}
+
+U8 **GsLines(U8 *buf,I64 *_n)
+{//Cut text into lines where it lies. Returns pointers to them.
+  U8 **res,*p=buf;
+  I64 n=0;
+  while (*p) {
+    n++;
+    while (*p && *p!='\n')
+      p++;
+    if (*p)
+      p++;
+  }
+  res=MAlloc((n+1)*sizeof(U8 *));
+  n=0;
+  p=buf;
+  while (*p) {
+    res[n++]=p;
+    while (*p && *p!='\n')
+      p++;
+    if (*p)
+      *p++=0;
+  }
+  *_n=n;
+  return res;
+}
+
+U0 GsDiffText(U8 mark,I64 num,U8 *line)
+{//One line of a line-by-line diff. A dollar sign is doubled, so that it
+//shows as itself and does not start a document command.
+  U8 *esc=MAlloc(2*StrLen(line)+1),*d=esc;
+  if (gs_diff_out)
+    CatPrint(gs_diff_out,"%c%d %s\n",mark,num,line);
+  else {
+    while (*line) {
+      if (*line=='$$')
+	*d++='$$';
+      *d++=*line++;
+    }
+    *d=0;
+    if (mark=='-')
+      "$$RED$$-%4d %s$$FG$$\n",num,esc;
+    else
+      "$$GREEN$$+%4d %s$$FG$$\n",num,esc;
+  }
+  Free(esc);
+}
+
+#define GS_DIFF_CELLS	8000000	//Largest table of changed old lines x new lines
+
+public I64 GsDiffFile(CGsVol *v,U8 *path,U8 *ref_a,U8 *ref_b="head")
+{//Show what changed inside one text file from a to b, line by line:
+//"-" and the old line number for a line that went, "+" and the new line
+//number for a line that came. Returns the number of such lines, 0 if the
+//two are the same, -1 if it cannot tell.
+  CGsPtr ra,rb;
+  U8 *ta=NULL,*tb=NULL,**a=NULL,**b=NULL;
+  U16 *t=NULL;
+  I64 na=0,nb=0,pre=0,i,j,w,x,y,res=-1;
+  GsSync(v);
+  if (!GsResolve(v,ref_a,&ra) || !GsResolve(v,ref_b,&rb))
+    return -1;
+  ta=GsTextAt(v,&ra,path);
+  tb=GsTextAt(v,&rb,path);
+  if (!ta && !tb) {
+    "GlassSea: no file %s in either\n",path;
+    return -1;
+  }
+  if (!ta)
+    ta=StrNew("");
+  if (!tb)
+    tb=StrNew("");
+  a=GsLines(ta,&na);
+  b=GsLines(tb,&nb);
+  while (pre<na && pre<nb && !StrCmp(a[pre],b[pre]))	//Lines the same at the start
+    pre++;
+  while (na>pre && nb>pre && !StrCmp(a[na-1],b[nb-1])) {	//and at the end
+    na--;
+    nb--;
+  }
+  na-=pre;
+  nb-=pre;
+  w=nb+1;
+  if (na*nb>GS_DIFF_CELLS || na>65000 || nb>65000) {
+    if (gs_diff_out)
+      CatPrint(gs_diff_out,"!%d %d\n",na,nb);
+    else
+      "%s: %d lines replaced by %d, too many to match up\n",path,na,nb;
+    res=na+nb;
+  } else {
+//t[i*w+j] = how many lines a[pre+i...] and b[pre+j...] can keep in common
+    t=CAlloc((na+1)*w*sizeof(U16));
+    for (i=na-1;i>=0;i--)
+      for (j=nb-1;j>=0;j--)
+	if (!StrCmp(a[pre+i],b[pre+j]))
+	  t[i*w+j]=t[(i+1)*w+j+1]+1;
+	else {
+	  x=t[(i+1)*w+j];
+	  y=t[i*w+j+1];
+	  if (x>=y)
+	    t[i*w+j]=x;
+	  else
+	    t[i*w+j]=y;
+	}
+    res=0;
+    i=0;
+    j=0;
+    while (i<na || j<nb) {
+      if (i<na && j<nb && !StrCmp(a[pre+i],b[pre+j])) {
+	i++;
+	j++;
+      } else if (j==nb || i<na && t[(i+1)*w+j]>=t[i*w+j+1]) {
+	GsDiffText('-',pre+i+1,a[pre+i]);
+	i++;
+	res++;
+      } else {
+	GsDiffText('+',pre+j+1,b[pre+j]);
+	j++;
+	res++;
+      }
+    }
+    Free(t);
+    if (!res && !gs_diff_out)
+      "%s: no differences\n",path;
+  }
+  Free(a);
+  Free(b);
+  Free(ta);
+  Free(tb);
+  return res;
 }
 
 U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)

@@ -83,6 +83,15 @@ then moves the log's start with one head write. On a boot volume it also
 keeps the states the fall-backs need, and points the boot code and boot menu
 at the files' new places.
 
+## Snapshots as directories
+
+`/.snap` is made up by the driver; nothing on disk changes for it. A
+directory's "cluster" in TempleOS's terms is the block address of its tree
+object. `/.snap` gets cluster 1, which is a head slot and so never a tree,
+and each snapshot under it gets the address of that snapshot's root tree.
+From there down the directories are real objects, so the ordinary code
+serves them. Writes are refused by path.
+
 ## The disc
 
 `GsDistro.HC` follows TempleOS's own `/Misc/DoDistro.HC`. The disc is a RedSea
@@ -98,6 +107,13 @@ Things that cost time here:
 
 - No `?:`, no `continue`, no function-like macros. Shifts bind tighter than
   `*`.
+- `a && b` used as a value, as in `res=!Refuse(x) && Do(x);`, ran `Do` here
+  even when the left side was false. Inside `if (...)` it skips it. Put calls
+  that must not happen behind an `if`.
+- A single dollar sign in a comment starts a document command and breaks the
+  rest of the file. Write the word, or double it.
+- Assembly labels cannot be defined twice, so an `asm` block needs an
+  `#ifndef` guard to survive its file being loaded again.
 - Global variables compiled at the command line are not zeroed.
 - The compiler reads one token ahead, so an `#include` straight after a call
   on the same line is read before the call runs. End the statement with `;;`.

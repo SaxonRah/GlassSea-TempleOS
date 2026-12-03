@@ -135,9 +135,16 @@ class Qmp:
         return self.cmd("human-monitor-command", **{"command-line": line})
 
     def keys(self, names, hold=40):
-        self.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in names],
-                 **{"hold-time": hold})
-        time.sleep(hold / 1000 + 0.02)
+        """Press the keys together, then let go. Down and up are sent as separate
+        events: QEMU's send-key lets go on the guest's clock, which runs late when
+        the guest is busy, and a Shift still down then changes the next key."""
+        def send(down, order):
+            self.cmd("input-send-event", events=[
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}} for k in order])
+        send(True, names)
+        time.sleep(hold / 1000)
+        send(False, names[::-1])
+        time.sleep(0.02)
 
     def shot(self, path):
         self.cmd("screendump", filename=os.path.abspath(path),

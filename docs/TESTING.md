@@ -21,7 +21,7 @@ the repository's copy of the library first, so it tests your checkout.
 | --- | --- |
 | read | The guest reads a volume made on the host and must report the same hashes and files |
 | write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check` |
-| drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on |
+| drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on; reads snapshots through `/.snap` and is refused writes there; `GsDiffFile` |
 | partition | The guest uses a GlassSea partition, and the host checks the partition itself |
 
 The VM is the one `TOS_VM` names (`build` during a build). `--scratch` is the

@@ -31,6 +31,10 @@ class CGsKernTbl
   U8	reserved[488];
 };
 
+//Assembly labels cannot be defined twice, so when this file is loaded again
+//(GsLoad.HC can be, to pick up a changed library) the boot code already in
+//memory stays. A change to the code below takes a reboot.
+#ifndef GBHD_CODE
 asm {
 USE16
 GBHD_CODE::
@@ -157,6 +161,7 @@ GBHD_HISTART:
 GBHD_END::
 #assert GBHD_END-GBHD_CODE<=sizeof(CFAT32Boot.code)
 }
+#endif
 
 Bool GsKernTblRead(CGsVol *v,CGsKernTbl *t)
 {

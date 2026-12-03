@@ -63,6 +63,53 @@ I64 GdCnt(CDirEntry *tmpde)
   return res;
 }
 
+U0 GdSnapDirs()
+{//Snapshots as directories under /.snap, and the line-by-line diff.
+  CDirEntry *tmpde,*de;
+  U8 *buf,*out=CAlloc(4096),*p;
+  I64 size,a,b,c;
+  a=FileFind("R:/.snap/drive/Tree/Sub/Note.TXT");	//By directory name
+  b=FileFind("R:/.snap/~2/Tree/Sub/Note.TXT");		//By reference: two snapshots back
+  c=FileFind("R:/.snap/nope/Tree/Sub/Note.TXT");
+  gd_o+=StrLen(StrPrint(gd_o,"SNAPFIND %d %d %d\n",a,b,c));
+  a=0;
+  if (buf=FileRead("R:/.snap/drive/Tree/Sub/Note.TXT",&size)) {
+    a=size==15 && !MemCmp(buf,"plain text file",15);
+    Free(buf);
+  }
+  b=Cd("R:/.snap/drive/Tree");
+  c=FileFind("Sub/Note.TXT");
+  gd_o+=StrLen(StrPrint(gd_o,"SNAPREAD %d %d %d %s\n",a,b,c,Fs->cur_dir));
+  Cd("R:/");
+  a=FileWrite("R:/.snap/drive/Hack.TXT","x",1);	//All three must be refused
+  b=DirMk("R:/.snap/drive/NewDir");
+  c=Del("R:/.snap/drive/Tree/Text.TXT");
+  gd_o+=StrLen(StrPrint(gd_o,"SNAPWRITE %d %d %d\n",a,b,c));
+  a=0;	//.snap is not listed in the root
+  tmpde=FilesFind("R:/*");
+  for (de=tmpde;de;de=de->next)
+    if (!StrCmp(de->name,".snap"))
+      a++;
+  DirTreeDel(tmpde);
+  gd_o+=StrLen(StrPrint(gd_o,"SNAPLIST %d",a));
+  tmpde=FilesFind("R:/.snap/*",FUF_JUST_DIRS);
+  for (de=tmpde;de;de=de->next)
+    if (*de->name!='.')
+      gd_o+=StrLen(StrPrint(gd_o," %s",de->name));
+  DirTreeDel(tmpde);
+  gd_o+=StrLen(StrPrint(gd_o,"\n"));
+  FileWrite("R:/L.TXT","a\nB\nc\nd\ne\n",10);
+  gs_diff_out=out;
+  a=GsDiffFile(GsVol('R'),"/L.TXT","drive");
+  b=GsDiffFile(GsVol('R'),"/Tree/Text.TXT","drive");
+  gs_diff_out=NULL;
+  for (p=out;*p;p++)
+    if (*p=='\n')
+      *p='|';
+  gd_o+=StrLen(StrPrint(gd_o,"DIFFFILE %d %d %s\n",a,b,out));
+  Free(out);
+}
+
 U0 GdRest()
 {
   CDirEntry *tmpde;
@@ -70,6 +117,7 @@ U0 GdRest()
   U8 *blk=MAlloc(512);
   I64 ok;
   Del("R:/New.TXT");
+  FileWrite("R:/L.TXT","a\nb\nc\nd\n",8);
   GsSnap(GsVol('R'),"drive");
   DelTree("R:/Tree/Sub/Deep");
   Del("R:/Tree/Sub/*");
@@ -84,6 +132,10 @@ U0 GdRest()
   }
   f=FOpen("R:/Tree/W.TXT","w");
   gd_o+=StrLen(StrPrint(gd_o,"CFILE %d %d\n",ok,f!=NULL));
+  GsSnap(GsVol('R'),"after del");
+  FileWrite("R:/X.TXT","x",1);
+  GsSnap(GsVol('R'),"after del");	//Same name twice
+  GdSnapDirs;
   Copy("R:/Tree/Hello.HC",GS_SCRATCH "/GsBack.HC");
   Cd(GS_SCRATCH);
   GsUnmount('R');
