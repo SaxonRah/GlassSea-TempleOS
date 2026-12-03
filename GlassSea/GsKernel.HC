@@ -5,8 +5,9 @@
 //to boot from a GlassSea partition the kernel has to read one before any
 //loadable code exists. This file is that reader, and nothing more: find,
 //read, list. It trusts object headers and does not check content hashes.
-//Writing, snapshots, batches and verification come from GsDrv.HC, which
-//replaces these functions (through the fp_gs_ hooks) when it loads.
+//Writing, snapshots, batches and verification come from GlassSea.HC and
+//GsDrv.HC, which replace these functions (through the fp_gs_ hooks) when
+//they load.
 //
 //Names here are kept apart from the library's (GsK, CGsK) so both can be
 //loaded at once.

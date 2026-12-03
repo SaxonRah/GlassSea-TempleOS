@@ -1,6 +1,6 @@
 //Guest half of the drive test in tests/guest_test.py: a GlassSea volume
 //mounted as drive R and used through ordinary TempleOS file commands.
-//(Q is left alone: it is the main volume mounted at boot.)
+//(R, so that a volume you have mounted yourself as Q is left alone.)
 //Needs the kernel patch from kpatch.py.
 #include "T:/RunId"
 
