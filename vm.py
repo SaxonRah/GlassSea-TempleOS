@@ -3,8 +3,10 @@
 
   vm.py install [--headless]   boot the ISO with a fresh disk attached (run the installer)
   vm.py start [--headless] [--cd X]  boot from the installed disk
-  vm.py boot [--headless]      start (or reset) and wait at the TempleOS command prompt:
-                               picks drive C in the boot loader, declines the tour
+  vm.py boot [--headless] [--drive D]
+                               start (or reset) and wait at the TempleOS command prompt:
+                               picks the drive in the boot loader (C by default),
+                               declines the tour
   vm.py status | stop | reset
   vm.py cd disc.iso            swap the CD (then DskChg('T'); in the guest)
   vm.py shot out.png           screenshot the guest display
@@ -203,7 +205,7 @@ def settle(q, quiet, timeout, tol=0.01):
     die(f"screen still changing after {timeout}s")
 
 
-def to_prompt(q, timeout=600):
+def to_prompt(q, timeout=600, key="1"):
     """From power-on or reset to the TempleOS command line, hands-free."""
     tmp = os.path.join(RUN, "boot.ppm")
 
@@ -226,7 +228,7 @@ def to_prompt(q, timeout=600):
     wait(lambda: not graphics(), 30)        # until the screen from before a reset is gone
     for _ in range(6):                      # one key press per try: a burst of keys jams the guest keyboard
         settle(q, 1.5, 60)                  # the boot loader menu is up and waiting
-        q.keys(["1"])                       # "1. Drive C"
+        q.keys([key])                       # "1. Drive C", "2. Drive D"
         if wait(graphics, 20):
             break
     else:
@@ -253,7 +255,8 @@ def main():
     sub = p.add_subparsers(dest="c", required=True)
     s = sub.add_parser("install"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--force", action="store_true")
     s = sub.add_parser("start"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--cd", help="disc image to insert instead of TempleOS.ISO")
-    sub.add_parser("boot").add_argument("--headless", action="store_true")
+    s = sub.add_parser("boot"); s.add_argument("--headless", action="store_true")
+    s.add_argument("--drive", default="C", help="boot loader entry: C or D")
     for n in ("status", "stop", "reset"):
         sub.add_parser(n)
     sub.add_parser("cd").add_argument("path")
@@ -273,8 +276,8 @@ def main():
         else:
             a.fg = a.force = False
             launch(a, False)
-        to_prompt(Qmp())
-        return print("TempleOS is at the command prompt")
+        to_prompt(Qmp(), key=str(ord(a.drive.upper()) - ord("C") + 1))
+        return print(f"TempleOS is at the command prompt (boot loader entry: drive {a.drive.upper()})")
     if a.c == "status":
         return print(Qmp().cmd("query-status")["status"] if running() else "stopped")
     q = Qmp()

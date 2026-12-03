@@ -36,12 +36,11 @@ U0 GsDetachAll()
     gs_remount[i]=NULL;
     dv=&blkdev.drvs[i];
     if (dv->dv_signature==DRV_SIGNATURE_VAL && dv->fs_type==FSt_GLASSSEA) {
-      if (dv->bd->type==BDT_ATA)
-	dv->fs_type=FSt_UNKNOWN;	//A partition: found again by GsAttachAll()
-      else {
+      if (dv->bd->type!=BDT_ATA) {
 	gs_remount[i]=AStrNew(dv->bd->file_dsk_name);
 	BlkDevDel(dv->bd);	//Closes the volume file
-      }
+      }	//A partition is left as it is and taken over by GsAttachAll(). It may
+	//be the boot drive, which must stay readable while this file loads.
     }
   }
 }
@@ -325,13 +324,17 @@ Bool GsAttach(U8 drv_let)
 }
 
 U0 GsAttachAll()
-{//Find partitions the kernel did not recognise that hold GlassSea volumes.
+{//Take over every hard disk partition that holds a GlassSea volume and is
+//not yet served by this copy of the driver: ones the kernel made readable
+//at boot, ones an older copy of this file was serving, and ones the kernel
+//did not recognise.
   I64 i;
   CDrv *dv;
   for (i=0;i<DRVS_NUM;i++) {
     dv=&blkdev.drvs[i];
-    if (dv->dv_signature==DRV_SIGNATURE_VAL && dv->fs_type==FSt_UNKNOWN &&
-	  dv->bd && dv->bd->type==BDT_ATA)
+    if (dv->dv_signature==DRV_SIGNATURE_VAL && dv->bd && dv->bd->type==BDT_ATA &&
+	  (dv->fs_type==FSt_UNKNOWN || dv->fs_type==FSt_GLASSSEA) &&
+	  !gs_drv_vols[i])
       GsAttachA(dv->drv_let);
   }
 }
@@ -426,14 +429,6 @@ public Bool GsClone(U8 *filename,U8 drv_let,Bool confirm=TRUE)
   return GsAttach(drv_let);
 }
 
-fp_gs_file_read=&GsDrvFileRead;
-fp_gs_file_write=&GsDrvFileWrite;
-fp_gs_files_find=&GsDrvFilesFind;
-fp_gs_file_find=&GsDrvFileFind;
-fp_gs_cd=&GsDrvCd;
-fp_gs_mk_dir=&GsDrvMkDir;
-fp_gs_files_del=&GsDrvFilesDel;
-
 U0 GsReattachAll()
 {
   I64 i;
@@ -446,3 +441,13 @@ U0 GsReattachAll()
 }
 GsReattachAll;
 GsAttachAll;
+
+//Only now, with every drive attached to this copy, point the kernel here.
+fp_gs_file_read=&GsDrvFileRead;
+fp_gs_file_write=&GsDrvFileWrite;
+fp_gs_files_find=&GsDrvFilesFind;
+fp_gs_file_find=&GsDrvFileFind;
+fp_gs_cd=&GsDrvCd;
+fp_gs_mk_dir=&GsDrvMkDir;
+fp_gs_files_del=&GsDrvFilesDel;
+
