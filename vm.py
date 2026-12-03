@@ -3,6 +3,8 @@
 
   vm.py install [--headless]   boot the ISO with a fresh disk attached (run the installer)
   vm.py start [--headless] [--cd X]  boot from the installed disk
+  vm.py boot [--headless]      start (or reset) and wait at the TempleOS command prompt:
+                               picks drive C in the boot loader, declines the tour
   vm.py status | stop | reset
   vm.py cd disc.iso            swap the CD (then DskChg('T'); in the guest)
   vm.py shot out.png           screenshot the guest display
@@ -201,11 +203,57 @@ def settle(q, quiet, timeout, tol=0.01):
     die(f"screen still changing after {timeout}s")
 
 
+def to_prompt(q, timeout=600):
+    """From power-on or reset to the TempleOS command line, hands-free."""
+    tmp = os.path.join(RUN, "boot.ppm")
+
+    def frame():
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            return f.read()
+
+    def graphics():                         # TempleOS runs at 640x480; BIOS and boot loader are text mode
+        return frame()[:15].split()[1:3] == [b"640", b"480"]
+
+    def wait(cond, secs):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            if cond():
+                return True
+            time.sleep(0.5)
+        return False
+
+    wait(lambda: not graphics(), 30)        # until the screen from before a reset is gone
+    for _ in range(6):                      # one key press per try: a burst of keys jams the guest keyboard
+        settle(q, 1.5, 60)                  # the boot loader menu is up and waiting
+        q.keys(["1"])                       # "1. Drive C"
+        if wait(graphics, 20):
+            break
+    else:
+        die("TempleOS did not start; is it installed on this disk?")
+    started = time.time()
+    settle(q, 3, timeout)                   # desktop is up and waiting at "Take Tour(y or n)?"
+    # TempleOS resets the keyboard while it installs its mouse driver in the
+    # background, and keys typed during that are lost. Give it time to finish.
+    time.sleep(max(0, 20 - (time.time() - started)))
+    for _ in range(6):
+        before = frame()
+        type_text(q, "n")
+        time.sleep(1.5)
+        after = frame()
+        if sum(x != y for x, y in zip(before, after)) > 0.002 * len(before):
+            break                           # the screen reacted, so the key arrived
+    else:
+        die("TempleOS is not responding to the keyboard")
+    settle(q, 2, 120)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="c", required=True)
     s = sub.add_parser("install"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--force", action="store_true")
     s = sub.add_parser("start"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--cd", help="disc image to insert instead of TempleOS.ISO")
+    sub.add_parser("boot").add_argument("--headless", action="store_true")
     for n in ("status", "stop", "reset"):
         sub.add_parser(n)
     sub.add_parser("cd").add_argument("path")
@@ -219,6 +267,14 @@ def main():
 
     if a.c in ("install", "start"):
         return launch(a, a.c == "install")
+    if a.c == "boot":
+        if running():
+            Qmp().cmd("system_reset")
+        else:
+            a.fg = a.force = False
+            launch(a, False)
+        to_prompt(Qmp())
+        return print("TempleOS is at the command prompt")
     if a.c == "status":
         return print(Qmp().cmd("query-status")["status"] if running() else "stopped")
     q = Qmp()
