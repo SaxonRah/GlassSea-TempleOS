@@ -1,0 +1,140 @@
+# Using GlassSea TempleOS
+
+## Installing
+
+Boot `TempleOS-GlassSea.ISO`. It starts TempleOS straight from the disc, as
+the stock one does. Answer `y` to "Install onto hard drive" for the setup
+page:
+
+| Key | Setting | Choices |
+| --- | --- | --- |
+| `1` | Disk layout | GlassSea + rescue (default), or GlassSea only |
+| `2` | Rescue size | 10, 25 (default) or 50 % of the disk |
+| `3` | Snapshots | after each good boot (default), after every write, or only when you ask |
+| `4` | Start-up tour | don't ask (default), or offer it |
+
+`ENTER` installs, `ESC` leaves the disk alone. **Installing erases the whole
+hard disk.**
+
+- Drive `C:` becomes a GlassSea partition and TempleOS is installed on it.
+- With the rescue layout, `D:` is a plain FAT32 TempleOS with the same
+  kernel. It is entry 2 in the boot menu and can read, repair and roll back
+  `C:` ([RECOVERY.md](RECOVERY.md)).
+- A snapshot called `installed` is taken at the end.
+
+TempleOS's own installer is still on the disc: `#include "::/Misc/OSInstallStock";`
+
+In a VM run by this repository: `python vm.py install`, then
+`python vm.py boot` ([TOOLS.md](TOOLS.md)).
+
+## Everyday use
+
+Nothing changes. `C:` is a normal drive letter: `Dir`, `Cd`, `Copy`, `Del`,
+`Ed`, `FileRead`, `FileWrite`, `#include` all work on it. The GlassSea
+commands take the volume, which for drive C is `GsVol('C')`.
+
+### Snapshots
+
+    GsSnap(GsVol('C'),"before I break it");
+    GsLog(GsVol('C'));                          // snapshots, newest first
+
+A snapshot is a name for the state of every file at that moment. It costs
+almost nothing: no file is copied.
+
+A snapshot is referred to by its name (the newest one, if several share it),
+by `"~N"` for the Nth one back (`"~0"` is the newest), or `"head"` for the
+files as they are now.
+
+### What changed
+
+    GsDiff(GsVol('C'),"before I break it");          // from then to now
+    GsDiff(GsVol('C'),"installed","before I break it");
+
+One line per file: `A` added, `D` deleted, `M` modified. Directories whose
+hash is the same are not even opened, so this is fast on a whole system.
+
+### Going back
+
+    GsRollback(GsVol('C'),"before I break it");      // every file
+    GsRestore(GsVol('C'),"/Kernel/KMain.HC.Z","before I break it");   // one file
+
+`GsRollback` first takes a snapshot of the state it is leaving (called
+`before rollback`), so a rollback can itself be undone. It changes the files
+on disk; code already loaded into memory stays loaded until you reboot.
+
+### When snapshots are taken by themselves
+
+    GsPolicySet(GsVol('C'),0);                       // only when you ask
+    GsPolicySet(GsVol('C'),GS_POLICY_ON_BOOT);       // after each successful boot
+    GsPolicySet(GsVol('C'),GS_POLICY_EVERY_WRITE);   // after every write
+
+"After each successful boot" names the snapshots `booted` and only takes one
+when something changed since the last. "After every write" keeps every
+version of every file, and the disk fills accordingly.
+
+### Many files at once
+
+    GsBegin(GsVol('C'));  CopyTree("T:/Demo","C:/Demo");  GsEnd(GsVol('C'));
+
+In a batch each directory is written once at the end and not once per file.
+Nothing in a batch is on disk until `GsEnd` returns; if it fails, the volume
+is as it was at `GsBegin`.
+
+## Rebuilding the kernel
+
+Edit the sources in `C:/Kernel` and run:
+
+    GsKernel;
+
+That is `BootHDIns` for a GlassSea drive. It compiles the kernel, installs
+it, and answers the build's questions about drives and ports as they were
+answered when TempleOS was installed (the answers are in
+`C:/GlassSea/KCfg.TXT`). Reboot to run the new kernel. If it does not start,
+the next boot loads the one that was running before
+([RECOVERY.md](RECOVERY.md)).
+
+To answer the questions yourself, use `GsKernelIns('C');`. Do not use plain
+`BootHDIns('C')` on a GlassSea drive: it installs TempleOS's own boot code,
+which cannot fall back.
+
+The compiler and everything under `C:/Adam` are not part of the kernel
+binary; they are compiled at every boot, so editing them needs no build step.
+
+## Reclaiming space
+
+A GlassSea volume only grows until it is compacted. Compaction copies
+everything still reachable to the free end of the log and then releases the
+old copies with one write, so it is safe to interrupt.
+
+    GsCompactDrv('C');        // keep every snapshot; drop what nothing refers to
+    GsCompactDrv('C',5);      // also forget all but the newest 5 snapshots
+
+How much comes back depends on history: a snapshot keeps its files alive.
+The states the boot fall-back needs are always kept.
+
+## More GlassSea drives
+
+    GsFmtDrv('D');                         // erases partition D, makes it GlassSea
+
+A partition made this way is attached under its own letter at every boot.
+
+A volume can also live in a file on any drive and be mounted as drive Q, R
+or S (the letters TempleOS reserves for writable file-backed drives):
+
+    CGsVol *v=GsFmt("D:/Home/Vol.BIN.C",0x20000);  GsClose(v);    // 64 MB
+    GsMount("D:/Home/Vol.BIN.C");
+    GsUnmount('Q');
+
+The file must be contiguous, which on a FAT32 drive means a name ending in
+`.C`.
+
+## Things to know
+
+- Files are written whole. Opening one for block writes (`FOpen` with `"w"`)
+  is refused; block reads work.
+- File names are limited to 37 characters, as on RedSea.
+- After editing the library in `C:/GlassSea`,
+  `Adam("#include \"::/GlassSea/GsLoad\"");` loads the new code without a
+  reboot. Mounted drives are handed over to it.
+- `python glasssea.py` on the host reads the same format
+  ([TOOLS.md](TOOLS.md)).

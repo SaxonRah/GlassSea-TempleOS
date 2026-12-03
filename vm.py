@@ -17,24 +17,43 @@
   vm.py snap list
   vm.py qmp "{\\"execute\\":\\"query-status\\"}"   raw QMP escape hatch
 
-Control goes through QMP on 127.0.0.1:TOS_QMP_PORT (default 4444), so any of
-this can be driven from other scripts. The guest's COM1 is on TOS_SERIAL_PORT
-(default 4445), and the live disk is served read-only over NBD on
-TOS_NBD_PORT (default 4446) for redsea.py. To run a second VM beside the first, give it
-its own TOS_DISK, TOS_RUN and three ports. Other env: TOS_ISO, TOS_DISK, TOS_MEM (MB), TOS_CPUS,
-TOS_DISK_SIZE, TOS_ACCEL (e.g. whpx, kvm, hvf, tcg), TOS_AUDIO (e.g. dsound, pa),
-TOS_QEMU_DIR (folder holding qemu-system-x86_64).
+Several VMs can exist side by side. Each has a name, a folder vms/NAME/ for
+its disk and state, and its own ports:
+
+  vm.py --vm test boot         or set TOS_VM=test
+
+The default is "main". build.py uses "build" and the tests use "test".
+
+install boots TOS_ISO if set, else build/TempleOS-GlassSea.ISO if you have
+built it, else TempleOS.ISO next to this file.
+
+Control goes through QMP on 127.0.0.1 (port 4444 for "main", 4454 for
+"build", 4464 for "test"), so any of this can be driven from other scripts.
+The guest's COM1 is on the next port up and the live disk is served
+read-only over NBD on the one after that, for redsea.py. Other env: TOS_MEM
+(MB), TOS_CPUS, TOS_DISK_SIZE, TOS_ACCEL (e.g. whpx, kvm, hvf, tcg), TOS_AUDIO
+(e.g. dsound, pa), TOS_QEMU_DIR (folder holding qemu-system-x86_64), and
+TOS_DISK, TOS_RUN, TOS_QMP_PORT, TOS_SERIAL_PORT, TOS_NBD_PORT to override
+where a VM lives.
 """
-import argparse, json, os, shutil, socket, subprocess, sys, time
+import argparse, json, os, shutil, socket, subprocess, sys, time, zlib
 
 WIN = os.name == "nt"
 HERE = os.path.dirname(os.path.abspath(__file__))
+if __name__ == "__main__" and "--vm" in sys.argv[1:-1]:      # before anything reads the environment
+    _i = sys.argv.index("--vm")
+    os.environ["TOS_VM"] = sys.argv[_i + 1]
+    del sys.argv[_i:_i + 2]
 E = os.environ.get
-RUN = E("TOS_RUN", os.path.join(HERE, "run"))
-DISK = E("TOS_DISK", os.path.join(HERE, "disk", "temple.qcow2"))
+VM = E("TOS_VM") or "main"
+_SLOT = {"main": 0, "build": 1, "test": 2}.get(VM, 3 + zlib.crc32(VM.encode()) % 40)
+RUN = E("TOS_RUN") or os.path.join(HERE, "vms", VM, "run")
+DISK = E("TOS_DISK") or os.path.join(HERE, "vms", VM, "disk.qcow2")
 MEM, CPUS, DISK_SIZE = E("TOS_MEM", "2048"), E("TOS_CPUS", "2"), E("TOS_DISK_SIZE", "2G")
-QMP_PORT, SERIAL_PORT = int(E("TOS_QMP_PORT", "4444")), int(E("TOS_SERIAL_PORT", "4445"))
-NBD_PORT = int(E("TOS_NBD_PORT", "4446"))
+QMP_PORT = int(E("TOS_QMP_PORT") or 4444 + 10 * _SLOT)
+SERIAL_PORT = int(E("TOS_SERIAL_PORT") or QMP_PORT + 1)
+NBD_PORT = int(E("TOS_NBD_PORT") or QMP_PORT + 2)
+DISC = os.path.join(HERE, "build", "TempleOS-GlassSea.ISO")
 LOG = os.path.join(RUN, "qemu.log")
 
 SYMS = {" ": "spc", "\n": "ret", "\t": "tab", "-": "minus", "=": "equal",
@@ -48,8 +67,16 @@ def die(msg):
     sys.exit(f"vm: {msg}")
 
 
+def stock_iso():
+    """The TempleOS V5.03 disc everything is built from."""
+    for p in (os.path.join(HERE, "TempleOS.ISO"), os.path.join(HERE, "iso", "TempleOS.ISO")):
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def find_iso():
-    for p in (E("TOS_ISO"), os.path.join(HERE, "TempleOS.ISO"), os.path.join(HERE, "iso", "TempleOS.ISO")):
+    for p in (E("TOS_ISO"), DISC, stock_iso()):
         if p and os.path.exists(p):
             return p
     return None
@@ -125,14 +152,14 @@ def launch(a, install):
     os.makedirs(os.path.dirname(DISK), exist_ok=True)
     if install:
         if not iso:
-            die(f"no TempleOS.ISO next to vm.py (or set TOS_ISO)")
+            die("no disc to install from: put TempleOS.ISO next to vm.py and run build.py")
         if os.path.exists(DISK) and not a.force:
             die(f"{DISK} exists; use --force to wipe it")
         subprocess.run([tool("qemu-img"), "create", "-q", "-f", "qcow2", DISK, DISK_SIZE], check=True)
     elif not os.path.exists(DISK):
         die(f"no disk at {DISK} (run vm.py install first)")
     accel = E("TOS_ACCEL") or ("kvm" if os.path.exists("/dev/kvm") else "tcg")
-    cmd = [qemu, "-name", "TempleOS", "-machine", "pc",
+    cmd = [qemu, "-name", f"TempleOS ({VM})", "-machine", "pc",
            "-accel", accel, "-m", MEM, "-smp", CPUS, "-rtc", "base=localtime",
            "-drive", f"file={DISK},format=qcow2,if=ide,index=0,media=disk,node-name=disk0",
            "-audiodev", f"{E('TOS_AUDIO', 'none')},id=snd", "-machine", "pcspk-audiodev=snd",
@@ -204,6 +231,38 @@ def settle(q, quiet, timeout, tol=0.01):
             return
         time.sleep(0.25)
     die(f"screen still changing after {timeout}s")
+
+
+def press(q, key, what, tmp=None):
+    """Press a key and make sure the screen reacted to it."""
+    tmp = tmp or os.path.join(RUN, "press.ppm")
+
+    def frame():
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            return f.read()
+
+    for _ in range(6):
+        before = frame()
+        q.keys([key])
+        time.sleep(1.5)
+        after = frame()
+        if len(before) != len(after) or sum(x != y for x, y in zip(before, after)) > 0.002 * len(before):
+            return
+    die(f"no reaction to the key for: {what}")
+
+
+def wait_graphics(q, secs=120):
+    """Wait until the guest is in TempleOS's 640x480 mode (out of the BIOS and boot loader)."""
+    tmp = os.path.join(RUN, "wait.ppm")
+    deadline = time.time() + secs
+    while time.time() < deadline:
+        time.sleep(0.5)
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            if f.read(15).split()[1:3] == [b"640", b"480"]:
+                return True
+    return False
 
 
 def pick_drive(q, key="1"):

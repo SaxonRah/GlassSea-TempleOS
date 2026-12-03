@@ -179,6 +179,7 @@ Bool GsiInstall()
     return FALSE;
   }
   "\n$$PURPLE$$Building the kernel on drive C$$FG$$\n";
+  FileWrite("C:/GlassSea/KCfg.TXT",cfg,StrLen(cfg));	//For GsKernel()
   In("%s",cfg);
   if (!GsKernelIns('C'))
     return FALSE;

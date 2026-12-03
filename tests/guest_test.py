@@ -13,7 +13,7 @@ Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
 drive R and uses it through ordinary TempleOS commands. Skipped on a stock
 kernel.
 Part 4 (partition): if drive D has been made a GlassSea partition
-(gs_partition.py), the guest uses it and the host checks the partition itself.
+(as on a system installed from the disc), the guest uses it and the host checks the partition itself.
 It only touches D:/GsTest.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
@@ -247,7 +247,7 @@ def part_partition(args, run_id, work):
     got, secs = run_guest("GsPTest", "GsPOut.TXT", run_id, work, args.timeout)
     lines = got.split("\n")
     if "NOPART" in lines:
-        print(f"partition: skipped, drive {PART} is not a GlassSea partition (see gs_partition.py)")
+        print(f"partition: skipped, drive {PART} is not a GlassSea partition")
         return
     fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
     before = len(FAILS)

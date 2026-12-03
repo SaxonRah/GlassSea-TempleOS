@@ -3,7 +3,7 @@
 
   kpatch.py TempleOS.ISO OUTDIR [TAG]
 
-(gs_install.py runs this and everything after it for you.)
+(build.py runs this and everything after it for you.)
 
 Reads the stock V5.03 kernel sources out of the ISO, applies the edits below,
 and writes only the changed files to OUTDIR/Kernel/..., together with a copy
@@ -195,10 +195,9 @@ U0 GsKRebuild()
 
 DirMk("C:/Kernel/Stock");
 DirMk("C:/Kernel/Stock/BlkDev");
+DelTree("C:/GlassSea");
 DirMk("C:/GlassSea");
 Copy("T:/GlassSea/*","C:/GlassSea");
-if (FileFind("D:/GlassSea",,FUF_JUST_DIRS))	//A GlassSea system on D: keeps its own copy
-  Copy("T:/GlassSea/*","D:/GlassSea");
 GsKHome;
 @COPIES@
 Copy("T:/GlassSea/GsKernel.HC","C:/Kernel/BlkDev/FileSysGlassSea.HC.Z");
@@ -231,6 +230,7 @@ def main():
     finally:
         v.close()
     lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "GlassSea")
+    shutil.rmtree(os.path.join(out, "GlassSea"), ignore_errors=True)   # no files from an earlier checkout
     os.makedirs(os.path.join(out, "GlassSea"), exist_ok=True)
     for n in sorted(os.listdir(lib)):
         shutil.copy(os.path.join(lib, n), os.path.join(out, "GlassSea", n))
