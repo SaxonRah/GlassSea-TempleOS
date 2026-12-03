@@ -12,6 +12,9 @@ them out, runs `glasssea.py check` on each, and compares their contents.
 Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
 drive R and uses it through ordinary TempleOS commands. Skipped on a stock
 kernel.
+Part 4 (partition): if drive D has been made a GlassSea partition
+(gs_partition.py), the guest uses it and the host checks the partition itself.
+It only touches D:/GsTest.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
                  source) into the part 1 volume
@@ -45,14 +48,20 @@ def expect(what, got, want):
 
 def run_guest(script, outfile, run_id, work, timeout):
     """Type an #include into the guest and wait for its result file."""
-    tool("vm.py", "type", f"DskChg('T');#include \"T:/{script}\";\\n")
-    got, start = "", time.time()
+    cmd = f"DskChg('T');#include \"T:/{script}\";\\n"
+    tool("vm.py", "type", cmd)
+    got, start, retries = "", time.time(), 2
     while time.time() < start + timeout:
         time.sleep(3)
         r = tool("redsea.py", "cat", "vm", f"Home/{outfile}", check=False)
         got = r.stdout.decode("latin-1")
-        if r.returncode == 0 and got.startswith(f"RUN {run_id}\n") and got.rstrip().endswith("DONE"):
-            return got, time.time() - start
+        if r.returncode == 0 and got.rstrip().endswith("DONE"):
+            if got.startswith(f"RUN {run_id}\n"):
+                return got, time.time() - start
+            if retries and time.time() > start + 20:      # finished, but from an earlier disc: the
+                retries -= 1                              # guest had not seen the new one yet
+                tool("vm.py", "type", cmd)
+                start = time.time()
     shot = os.path.join(work, "timeout.png")
     tool("vm.py", "shot", shot, check=False)
     sys.exit(f"no result from the guest after {timeout}s; screenshot: {shot}\nlast output:\n{got}")
@@ -215,6 +224,37 @@ def part_drive(args, run_id, work):
         print(f"drive: a mounted volume works with CopyTree, Copy, Del, FileRead, FileWrite and ExeFile ({secs:.0f}s)")
 
 
+def part_partition(args, run_id, work):
+    got, secs = run_guest("GsPTest", "GsPOut.TXT", run_id, work, args.timeout)
+    lines = got.split("\n")
+    if "NOPART" in lines:
+        print("partition: skipped, drive D is not a GlassSea partition (see gs_partition.py)")
+        return
+    fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
+    before = len(FAILS)
+    big = bytes((i * 13) & 0xFF for i in range(70000))
+    para = b"GlassSea is a sea of glass. " * 200
+    seq, tail, root = (fact.get("P") or "0 0 -").split()
+    d = os.path.join(work, "partD.gs")                    # just the part of the partition in use
+    tool("redsea.py", "raw", "vm", d, "--drive", "D", "--blocks", tail)
+    healthy("partition volume", d)
+    v = gs.Volume(d)
+    expect("P head", (str(v.seq), str(v.tail), v.root[2].hex()), (seq, tail, root))
+    expect("snapshot taken on the partition", f"ptest {run_id}" in [c["name"] for c in v.commits()], True)
+    v.f.close()
+    expect("drive D is a hard disk partition", fact.get("PART"), "1")
+    expect("files", [n for n in names(d) if n.startswith("GsTest/")],
+           ["GsTest/", "GsTest/Hello.HC", "GsTest/Sub/", "GsTest/Sub/Deep/", "GsTest/Sub/Deep/Big.BIN", "GsTest/Sub/Note.TXT",
+            "GsTest/Text.TXT", "GsTest/Z.TXT.Z"])
+    expect("Big.BIN", cat(d, "GsTest/Sub/Deep/Big.BIN") == big, True)
+    expect("FileWrite of a .Z file", cat(d, "GsTest/Z.TXT.Z") == para, True)
+    expect("FileRead of a .Z file", fact.get("ZREAD"), f"{len(para)} {hashlib.sha256(para).hexdigest()}")
+    expect("block read of a file on the partition", fact.get("CFILE"), "1")
+    expect("running a HolyC file from the partition", fact.get("EXE"), "33")
+    if len(FAILS) == before:
+        print(f"partition: drive D works as a GlassSea partition and passes check ({secs:.0f}s)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree")
@@ -253,7 +293,7 @@ def main():
             f.write(data)
     for n in ("Sha256.HC", "GlassSea.HC", "GsDrv.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
-    for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC"):
+    for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
         f.write(f"#define GS_RUN_ID {run_id}\n")
@@ -264,6 +304,7 @@ def main():
     part_read(args, run_id, work, vol, files)
     part_write(args, run_id, work)
     part_drive(args, run_id, work)
+    part_partition(args, run_id, work)
     if FAILS:
         print(f"FAIL ({len(FAILS)} problem(s)); files kept in {work}")
         sys.exit(1)

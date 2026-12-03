@@ -10,8 +10,8 @@ crystal" of Revelation 4:6, a sea that never moves.
 Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
 exists. Inside TempleOS, a volume can be mounted as a drive letter (with a
-small kernel patch) and read, written, snapshotted and rolled back. Next:
-moving from a file on `C:` to a real partition, then booting from it.
+small kernel patch), living either in a file on `C:` or on its own disk
+partition, and read, written, snapshotted and rolled back. Next: booting from it.
 
 ## Running TempleOS in a VM
 
@@ -137,14 +137,33 @@ Things to know:
 - After editing the library, `Adam("#include \"C:/GlassSea/GsLoad\"");` loads
   the new code without a reboot. Mounted drives are handed over to it.
 
+### GlassSea on a real partition
+
+    python gs_partition.py
+
+turns the VM's `D:` partition into a GlassSea volume. **Everything on `D:` is
+erased**; a VM snapshot called `before-partition` is saved first. By default
+the volume behind drive Q is moved onto the partition: block addresses inside
+a volume count from its own start, so this is a plain copy of the blocks in
+use, and the script checks that the root hash on the partition equals Q's.
+`--fresh` makes an empty volume instead. Q itself is left as it is.
+
+Inside TempleOS the same thing is `GsClone("C:/GlassSea/Main.BIN.C",'D');` or
+`GsFmtDrv('D');`. The partition's type byte in the partition table is set to
+0x47, which the kernel does not recognise, so it leaves the drive alone at
+boot; the driver then finds the volume when it loads and attaches it under
+its usual letter.
+
 ### Testing
 
 `tests/guest_test.py` checks the HolyC code against the reference
-implementation. With the VM running at a command prompt it runs three parts:
+implementation. With the VM running at a command prompt it runs up to four parts:
 the guest reads a host-made volume and must report the same hashes and files
 as the host; the guest formats and changes volumes on `C:`, which the host
 pulls out and checks; and, if the kernel patch is installed, the guest mounts
-a volume as drive R and uses it through ordinary TempleOS commands. The tests
+a volume as drive R and uses it through ordinary TempleOS commands; and, if
+`D:` is a GlassSea partition, the guest uses it (touching only `D:/GsTest`)
+and the host checks the partition itself. The tests
 load the repository's copy of the library into the Adam task first, so they
 always test the code you have checked out.
 

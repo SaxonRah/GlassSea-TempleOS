@@ -97,9 +97,10 @@ def patch(name, t):
         return swap(t, "    case FSt_REDSEA:\n    case FSt_FAT32:\n      return TRUE;",
                     "    case FSt_REDSEA:\n    case FSt_FAT32:\n    case FSt_GLASSSEA:\n      return TRUE;")
     if name == "BlkDev/DskClus.HC":
-        # A GlassSea "cluster" is an object's header block; its data follows it.
+        # A GlassSea "cluster" is an object's header block, counted from the volume's
+        # start; its data follows it.
         return swap(t, "    case FSt_REDSEA:\n      return c;\n    case FSt_FAT32:\n      return dv->data_area+c*dv->spc;",
-                    "    case FSt_REDSEA:\n      return c;\n    case FSt_GLASSSEA:\n      return c+1;\n"
+                    "    case FSt_REDSEA:\n      return c;\n    case FSt_GLASSSEA:\n      return dv->drv_offset+c+1;\n"
                     "    case FSt_FAT32:\n      return dv->data_area+c*dv->spc;")
     if name == "BlkDev/DskCFile.HC":
         t = swap(t, "  if (f->dv->fs_type==FSt_REDSEA)\n    contiguous=TRUE;",

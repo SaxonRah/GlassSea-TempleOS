@@ -5,6 +5,9 @@
   redsea.py cat   IMAGE PATH [--raw]    print one file (.Z files are expanded)
   redsea.py get   IMAGE PATH DEST [--raw]   copy a file or a whole tree to the host
   redsea.py mkiso OUT.ISO SRCDIR        build a RedSea CD image from a host folder
+  redsea.py raw   IMAGE OUT --drive D [--blocks N]
+                                        copy the first N blocks of a partition, whatever
+                                        it holds (for example a GlassSea volume), to a file
 
 IMAGE is a TempleOS .ISO, a raw disk image, a qcow2 disk (converted to a
 temporary raw copy with qemu-img), or the word "vm" to read the disk of the VM
@@ -188,6 +191,19 @@ class Nbd:
 class Volume:
     def __init__(self, path, drive="C"):
         self.tmp = None
+        self.open_source(path)
+        self.off = self._locate(drive)
+        b = self.blocks(self.off, 1)
+        self.fat = b[3] != 0x88
+        if self.fat:                        # hard disks installed by TempleOS's VM installer are FAT32
+            self.spc = b[13]
+            self.fat_start = self.off + struct.unpack_from("<H", b, 14)[0]
+            self.data_start = self.fat_start + b[16] * struct.unpack_from("<I", b, 36)[0]
+            self.root = struct.unpack_from("<I", b, 44)[0]
+        else:
+            self.sects, self.root, self.bitmap_sects = struct.unpack_from("<qqq", b, 16)
+
+    def open_source(self, path):
         if path == "vm":
             try:
                 self.f = Nbd("127.0.0.1", int(os.environ.get("TOS_NBD_PORT", "4446")))
@@ -207,16 +223,6 @@ class Volume:
                         if "lock" in r.stderr else f"qemu-img could not read {path}: {r.stderr.strip()}")
                 path = self.tmp
             self.f = open(path, "rb")
-        self.off = self._locate(drive)
-        b = self.blocks(self.off, 1)
-        self.fat = b[3] != 0x88
-        if self.fat:                        # hard disks installed by TempleOS's VM installer are FAT32
-            self.spc = b[13]
-            self.fat_start = self.off + struct.unpack_from("<H", b, 14)[0]
-            self.data_start = self.fat_start + b[16] * struct.unpack_from("<I", b, 36)[0]
-            self.root = struct.unpack_from("<I", b, 44)[0]
-        else:
-            self.sects, self.root, self.bitmap_sects = struct.unpack_from("<qqq", b, 16)
 
     def close(self):
         if getattr(self, "f", None):
@@ -319,6 +325,26 @@ class Volume:
                 yield from self.walk(e, p + "/")
             else:
                 yield p, e
+
+
+def raw_partition(image, out, drive, blocks):
+    """Copy the start of the Nth partition (C = first) to a file, without interpreting it."""
+    v = Volume.__new__(Volume)
+    v.tmp = None
+    v.open_source(image)
+    try:
+        mbr = v.blocks(0, 1)
+        parts = [struct.unpack_from("<II", mbr, 446 + 16 * i + 8) for i in range(4) if mbr[446 + 16 * i + 4]]
+        n = ord(drive.upper()) - ord("C")
+        if not 0 <= n < len(parts):
+            die(f"no partition for drive {drive}")
+        start, size = parts[n]
+        todo = min(blocks or size, size)
+        with open(out, "wb") as f:
+            for blk in range(0, todo, 2048):
+                f.write(v.blocks(start + blk, min(2048, todo - blk)))
+    finally:
+        v.close()
 
 
 # ---------------------------------------------------------------- writing
@@ -451,9 +477,16 @@ def main():
     s = sub.add_parser("mkiso")
     s.add_argument("out")
     s.add_argument("src")
+    s = sub.add_parser("raw")
+    s.add_argument("image")
+    s.add_argument("out")
+    s.add_argument("--drive", required=True)
+    s.add_argument("--blocks", type=int, default=0)
     a = p.parse_args()
     if a.c == "mkiso":
         return mkiso(a.out, a.src)
+    if a.c == "raw":
+        return raw_partition(a.image, a.out, a.drive, a.blocks)
     v = Volume(a.image, a.drive)
     try:
         e = v.find(a.path)
