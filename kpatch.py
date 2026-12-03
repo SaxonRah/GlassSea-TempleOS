@@ -128,6 +128,17 @@ def patch(name, t):
     raise KeyError(name)
 
 
+# Outside the kernel: compiled from source at boot, so no rebuild is needed.
+ADAM_FILE = "Adam/Opt/Boot/BootMHDIns.HC"
+
+
+def patch_adam(t):
+    old = "dv->fs_type!=FSt_REDSEA && dv->fs_type!=FSt_FAT32"
+    if t.count(old) != 2:
+        sys.exit("kpatch: BootMHDIns.HC is not as expected; is this TempleOS V5.03?")
+    return t.replace(old, old + " &&\n\tdv->fs_type!=FSt_GLASSSEA")
+
+
 FILES = ["KernelA.HH", "KernelC.HH", "KDefine.HC", "KGlbls.HC", "KExts.HC", "BlkDev/MakeBlkDev.HC",
          "BlkDev/DskAddDev.HC", "BlkDev/DskFile.HC", "BlkDev/DskFind.HC",
          "BlkDev/DskDirB.HC", "BlkDev/DskStrB.HC", "BlkDev/DskCopy.HC", "BlkDev/DskDrv.HC", "BlkDev/DskClus.HC",
@@ -191,6 +202,9 @@ if (FileFind("D:/GlassSea",,FUF_JUST_DIRS))	//A GlassSea system on D: keeps its 
 GsKHome;
 @COPIES@
 Copy("T:/GlassSea/GsKernel.HC","C:/Kernel/BlkDev/FileSysGlassSea.HC.Z");
+if (!FileFind("C:/Kernel/Stock/BootMHDIns.HC.Z"))
+  Copy("C:/Adam/Opt/Boot/BootMHDIns.HC.Z","C:/Kernel/Stock/BootMHDIns.HC.Z");
+Copy("T:/Adam/Opt/Boot/BootMHDIns.HC","C:/Adam/Opt/Boot/BootMHDIns.HC.Z");
 GsKRebuild;
 FileWrite("C:/Home/GsKDone.TXT","@TAG@",StrLen("@TAG@"));
 "\\nGlassSea kernel patch installed.Reboot to use it.\\n";
@@ -209,6 +223,11 @@ def main():
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as f:
                 f.write(patch(name, src).encode("latin-1"))
+        src = v.read(v.find(ADAM_FILE + ".Z")).decode("latin-1")
+        dest = os.path.join(out, *ADAM_FILE.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(patch_adam(src).encode("latin-1"))
     finally:
         v.close()
     lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "GlassSea")
@@ -222,6 +241,7 @@ def main():
         f.write("//Puts back the stock kernel files saved by GsKInst and rebuilds the kernel.\n"
                 "//Made by kpatch.py. Run:  #include \"T:/GsKUndo\";  then reboot.\n\n" + undo
                 + "".join(f'Copy("C:/Kernel/Stock/{n}.Z","C:/Kernel/{n}.Z");\n' for n in FILES)
+                + 'Copy("C:/Kernel/Stock/BootMHDIns.HC.Z","C:/Adam/Opt/Boot/BootMHDIns.HC.Z");\n'
                 + f'GsKRebuild;\nFileWrite("C:/Home/GsKDone.TXT","{tag}",{len(tag)});\n'
                 + '"\\nStock kernel restored.Reboot to use it.\\n";\n')
     print(f"{len(FILES)} patched kernel files, GsKInst.HC and GsKUndo.HC written to {out}")

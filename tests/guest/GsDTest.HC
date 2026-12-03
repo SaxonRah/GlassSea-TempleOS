@@ -22,12 +22,12 @@ U0 GdSetup()
   I64 i,size,seq,ok;
   if (GsVol('R'))
     GsUnmount('R');
-  if (!(v=GsFmt("C:/Home/GsD.BIN.C",16384))) {
+  if (!(v=GsFmt(GS_SCRATCH "/GsD.BIN.C",16384))) {
     gd_o+=StrLen(StrPrint(gd_o,"ERROR fmt\n"));
     return;
   }
   GsClose(v);
-  gd_o+=StrLen(StrPrint(gd_o,"MOUNT %c\n",GsMount("C:/Home/GsD.BIN.C",'R')));
+  gd_o+=StrLen(StrPrint(gd_o,"MOUNT %c\n",GsMount(GS_SCRATCH "/GsD.BIN.C",'R')));
   GsBegin(GsVol('R'));	//The whole copy as one batch
   CopyTree("T:/Tree","R:/Tree");
   seq=GsVol('R')->seq;	//Still the freshly formatted head: nothing written yet
@@ -84,8 +84,8 @@ U0 GdRest()
   }
   f=FOpen("R:/Tree/W.TXT","w");
   gd_o+=StrLen(StrPrint(gd_o,"CFILE %d %d\n",ok,f!=NULL));
-  Copy("R:/Tree/Hello.HC","C:/Home/GsBack.HC");
-  Cd("C:/Home");
+  Copy("R:/Tree/Hello.HC",GS_SCRATCH "/GsBack.HC");
+  Cd(GS_SCRATCH);
   GsUnmount('R');
   Free(blk);
 }
@@ -99,6 +99,6 @@ gd_o+=StrLen(StrPrint(gd_o,"NOPATCH\n"));
 #endif
 
 gd_o+=StrLen(StrPrint(gd_o,"DONE\n"));
-FileWrite("C:/Home/GsDOut.TXT",gd_out,StrLen(gd_out));
+FileWrite(GS_SCRATCH "/GsDOut.TXT",gd_out,StrLen(gd_out));
 Free(gd_out);
 "GlassSea guest drive test finished.\n";

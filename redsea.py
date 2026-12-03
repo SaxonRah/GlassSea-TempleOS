@@ -247,10 +247,11 @@ class Volume:
         mbr = self.blocks(0, 1)
         parts = [struct.unpack_from("<I", mbr, 446 + 16 * i + 8)[0]
                  for i in range(4) if mbr[446 + 16 * i + 4]]
-        parts = [p for p in parts if self._is_boot(p)]
-        n = ord(drive.upper()) - ord("C")
+        n = ord(drive.upper()) - ord("C")                   # TempleOS letters them C, D, ... in this order
         if not 0 <= n < len(parts):
-            die(f"no TempleOS partition for drive {drive} (found {len(parts)})")
+            die(f"no partition for drive {drive} (found {len(parts)})")
+        if not self._is_boot(parts[n]):
+            die(f"drive {drive} is neither FAT32 nor RedSea (a GlassSea partition? use `raw`, then glasssea.py)")
         return parts[n]
 
     def _chain(self, clus):

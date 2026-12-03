@@ -1,5 +1,5 @@
 //Guest half of the write test in tests/guest_test.py.
-//Creates and changes volumes on C:, which the host then pulls out and checks.
+//Creates and changes volumes on the scratch drive, which the host then pulls out and checks.
 #include "T:/RunId"
 Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
 
@@ -28,7 +28,7 @@ U0 GwTestMain()
   for (i=0;i<200;i++)
     CatPrint(text,"GlassSea is a sea of glass. ");
 
-  if (!(v=GsFmt("C:/Home/GsW.BIN.C",8192))) {
+  if (!(v=GsFmt(GS_SCRATCH "/GsW.BIN.C",8192))) {
     gw_o+=StrLen(StrPrint(gw_o,"ERROR fmt\n"));
     return;
   }
@@ -65,7 +65,7 @@ U0 GwTestMain()
   GwReport("W",v);
   GsClose(v);
 
-  if (v=GsOpen("C:/Home/GsW.BIN.C")) {//Read back what was written.
+  if (v=GsOpen(GS_SCRATCH "/GsW.BIN.C")) {//Read back what was written.
     if (buf=GsFileRead(v,"/Dir/Text.TXT.Z",&size)) {
       Sha256(buf,size,sum);
       gw_o+=StrLen(StrPrint(gw_o,"ZREAD %d %s\n",size,Sha256Hex(sum,hex)));
@@ -75,7 +75,7 @@ U0 GwTestMain()
     GsClose(v);
   }
 
-  if (v=GsFmt("C:/Home/GsF.BIN.C",64)) {//A volume too small for the big file.
+  if (v=GsFmt(GS_SCRATCH "/GsF.BIN.C",64)) {//A volume too small for the big file.
     r1=GsFileWrite(v,"/Big.BIN",big,70000);
     r2=GsFileWrite(v,"/Small.TXT","fits",4);
     gw_o+=StrLen(StrPrint(gw_o,"FULL %d %d\n",r1,r2));
@@ -83,7 +83,7 @@ U0 GwTestMain()
     GsClose(v);
   }
 
-  if (v=GsFmt("C:/Home/GsB.BIN.C",4096)) {//Many changes, one batch.
+  if (v=GsFmt(GS_SCRATCH "/GsB.BIN.C",4096)) {//Many changes, one batch.
     GsBegin(v);
     for (i=0;i<40;i++) {
       StrPrint(name,"/D/F%02d.TXT",i);
@@ -99,7 +99,7 @@ U0 GwTestMain()
     GsClose(v);
   }
 
-  if (v=GsFmt("C:/Home/GsC.BIN.C",4096)) {//Churn, then reclaim the space.
+  if (v=GsFmt(GS_SCRATCH "/GsC.BIN.C",4096)) {//Churn, then reclaim the space.
     for (i=0;i<30;i++) {
       big[0]=i;
       GsFileWrite(v,"/Dir/Churn.BIN",big,20000);
@@ -134,8 +134,8 @@ U0 GwTestMain()
     big[0]=0;
   }
 
-  Copy("T:/Gs.BIN","C:/Home/GsH.BIN.C");	//A volume made on the host.
-  if (v=GsOpen("C:/Home/GsH.BIN.C",TRUE)) {
+  Copy("T:/Gs.BIN",GS_SCRATCH "/GsH.BIN.C");	//A volume made on the host.
+  if (v=GsOpen(GS_SCRATCH "/GsH.BIN.C",TRUE)) {
     GsFileWrite(v,"/Guest.TXT","from guest",10);
     GsSnap(v,"guest");
     GwReport("H",v);
@@ -148,6 +148,6 @@ U0 GwTestMain()
 
 GwTestMain;
 gw_o+=StrLen(StrPrint(gw_o,"DONE\n"));
-FileWrite("C:/Home/GsWOut.TXT",gw_out,StrLen(gw_out));
+FileWrite(GS_SCRATCH "/GsWOut.TXT",gw_out,StrLen(gw_out));
 Free(gw_out);
 "GlassSea guest write test finished.\n";

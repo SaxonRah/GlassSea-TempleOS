@@ -1,4 +1,4 @@
-//Guest half of tests/guest_test.py. Results go to C:/Home/GsOut.TXT,
+//Guest half of tests/guest_test.py. Results go to GsOut.TXT on the scratch drive,
 //which the host reads back and compares with its own view of the volume.
 #include "T:/RunId"
 Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
@@ -94,6 +94,6 @@ U0 GsTestMain()
 GsTestMain;
 gs_o+=StrLen(StrPrint(gs_o,"EXE %d\n",gs_exe_probe));
 gs_o+=StrLen(StrPrint(gs_o,"DONE\n"));
-FileWrite("C:/Home/GsOut.TXT",gs_out,StrLen(gs_out));
+FileWrite(GS_SCRATCH "/GsOut.TXT",gs_out,StrLen(gs_out));
 Free(gs_out);
 "GlassSea guest test finished.\n";

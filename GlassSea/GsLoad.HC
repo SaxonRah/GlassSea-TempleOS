@@ -17,9 +17,12 @@ Cd(__DIR__);;
 #define GS_MAIN_BLKS	0x80000	//256 MB
 
 U0 GsMainMount()
-{//Create the main volume the first time, then mount it if it is not already.
+{//On a FAT32 system with GlassSea added to it: create the main volume the
+//first time, then mount it if it is not already.
   CGsVol *v;
-  if (!GsVol('Q') && Let2Drv('C',FALSE) && FileFind("C:/GlassSea",,FUF_JUST_DIRS)) {
+  CDrv *dv=Let2Drv('C',FALSE);
+  if (!GsVol('Q') && dv && dv->fs_type==FSt_FAT32 &&	//Only where C: is FAT32
+	FileFind("C:/GlassSea",,FUF_JUST_DIRS)) {
     if (!FileFind(GS_MAIN_VOL)) {
       "GlassSea: creating " GS_MAIN_VOL "\n";
       if (v=GsFmt(GS_MAIN_VOL,GS_MAIN_BLKS))
