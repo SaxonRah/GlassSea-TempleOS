@@ -1,0 +1,7 @@
+# VM state and the TempleOS disc image stay local
+/disk/
+/run/
+/iso/
+*.ISO
+*.qcow2
+__pycache__/
