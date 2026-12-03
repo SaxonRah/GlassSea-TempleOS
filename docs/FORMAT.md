@@ -98,7 +98,8 @@ does *not* hold the current head.
 | 16     | 8    | `tail`   | First free block of the log                       |
 | 24     | 48   | `root`   | Pointer to the current root directory             |
 | 72     | 48   | `commit` | Pointer to the newest snapshot (null if none)     |
-| 120    | 360  | reserved | Boot fallback table lives here later (section 10) |
+| 120    | 8    | `policy` | Snapshot policy bits (section 7)                  |
+| 128    | 352  | reserved | Boot fallback table lives here later (section 10) |
 | 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
 
 **Mounting:** read both slots, discard any whose `check` is wrong, and use the
@@ -209,6 +210,25 @@ to the tree.
 **Snapshot.** Append a commit whose `root` is the head's current `root` and
 whose `parent` is the head's current `commit`; write a new head pointing at it.
 
+**Snapshot policy.** The head's `policy` field says when snapshots are made
+without being asked for:
+
+| Bit | Meaning when set                                              |
+|----:|---------------------------------------------------------------|
+| 0   | Snapshot after every write (every single change is undoable)  |
+| 1   | Snapshot after each successful boot (once booting is supported) |
+
+With no bits set, snapshots happen only on request. The policy is chosen when
+the volume is formatted and can be changed at any time, because it lives in the
+head, which is rewritten on every write anyway. Changing it never invalidates
+anything: both policies produce the same objects, only more or fewer commits.
+Commits made by policy have `flags` bit 0 set, so listings can hide them and
+compaction can thin them out (for example, keep every automatic commit from
+the last day and one per day before that).
+
+With bit 0 set, a file write appends the blob, the trees and a commit, then
+writes the head once, pointing at all of it.
+
 **Roll back.** Take a snapshot of the current state first (so the rollback can
 itself be undone), then write a new head whose `root` is the chosen commit's
 `root`. No data is touched.
@@ -262,17 +282,9 @@ The exact table is deliberately left undefined until the boot work starts.
 
 ## 11. Open questions
 
-1. **Hash function.** This draft uses SHA-256 with full 32-byte hashes. It is
-   standard, any host can verify it, and it is roughly a hundred lines of
-   HolyC. The alternative is a 64-bit hash, which is tiny and very much in
-   TempleOS's "everything is 64 bits" style, and would shrink entries back to
-   64 bytes. It is fine for detecting corruption but weak as an identity:
-   accidental collisions become plausible at a few billion objects, and
-   deliberate ones are easy.
-2. **When snapshots happen.** This draft snapshots only on request (plus,
-   later, automatically on each successful boot). The alternative is a commit
-   on every write, which makes every single change undoable at the cost of two
-   more blocks per write.
+1. ~~Hash function.~~ Decided: SHA-256, full 32-byte hashes.
+2. ~~When snapshots happen.~~ Decided: configurable, see "Snapshot policy" in
+   section 7.
 3. **Name length.** Kept at RedSea's 37 characters so `CDirEntry` works
    unchanged. The reserved bytes in each entry leave room to extend it.
 4. **Default volume size** for the first stage, when GlassSea lives in a file
