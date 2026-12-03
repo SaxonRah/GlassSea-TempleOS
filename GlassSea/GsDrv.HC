@@ -18,6 +18,9 @@
 //
 //Such a partition is picked up again at every boot, when this file loads.
 //
+//On any GlassSea drive, each snapshot can be read as a directory under
+///.snap (see GlassSea.HC).
+//
 //This file belongs in the Adam task (it is loaded there at boot by
 //::/GlassSea/GsLoad.HC): the kernel calls into it from every task, so it
 //must not disappear when the window that loaded it is closed. It can be
@@ -64,6 +67,14 @@ U8 *GsDrvPath(U8 *cur_dir,U8 *name)
   return MStrPrint("%s/%s",cur_dir,name);
 }
 
+Bool GsDrvReadOnly(U8 *path)
+{//Nothing under /.snap can be written: snapshots do not change.
+  if (!GsSnapPath(path))
+    return FALSE;
+  "GlassSea: snapshots are read-only\n";
+  return TRUE;
+}
+
 U8 *GsDrvFileRead(CDrv *dv,U8 *cur_dir,U8 *filename,I64 *_size,I64 *_attr)
 {//Returns the stored bytes; the kernel expands *.Z itself.
   CGsVol *v=GsDrvVol(dv);
@@ -71,7 +82,7 @@ U8 *GsDrvFileRead(CDrv *dv,U8 *cur_dir,U8 *filename,I64 *_size,I64 *_attr)
   CGsPtr p;
   U8 *path=GsDrvPath(cur_dir,filename),*buf=NULL;
   Bool unlock=DrvLock(dv);
-  if (GsFind(v,path,&e) && !(e.attr&RS_ATTR_DIR)) {
+  if (GsLookup(v,path,&e) && !(e.attr&RS_ATTR_DIR)) {
     GsEntryPtr(&e,&p);
     if (buf=GsLoad(v,&p,GS_BLOB)) {
       *_size=e.size;
@@ -91,7 +102,7 @@ I64 GsDrvFileWrite(CDrv *dv,U8 *cur_dir,U8 *name,U8 *buf,I64 size,
   U8 *path=GsDrvPath(cur_dir,name);
   I64 res=0;
   Bool unlock=DrvLock(dv);
-  if (GsBlobWrite(v,path,buf,size,attr,cdt))
+  if (!GsDrvReadOnly(path) && GsBlobWrite(v,path,buf,size,attr,cdt))
     res=v->root.addr;
   if (unlock)
     DrvUnlock(dv);
@@ -104,11 +115,22 @@ Bool GsDrvFileFind(CDrv *dv,I64 cur_dir_clus,U8 *name,
 {//A directory's "cluster" is the block address of its tree object, or,
 //for a directory changed in the current batch, its stand-in id.
   CGsVol *v=GsDrvVol(dv);
-  CGsEntry *e;
+  CGsEntry *e,snap;
+  CGsPtr p;
   I64 i,n;
   Bool res=FALSE,unlock=DrvLock(dv);
   MemSet(_res,0,sizeof(CDirEntry));
-  if (e=GsTreeAt(v,cur_dir_clus,&n)) {
+  if (cur_dir_clus==GS_SNAP_CLUS) {//In /.snap: name is a snapshot
+    if (!(fuf_flags&FUF_JUST_FILES) && GsSnapRoot(v,name,&p,&snap)) {
+      MemCpy(&_res->attr,&snap,CDIR_SIZE);
+      res=TRUE;
+    }
+  } else if (cur_dir_clus==dv->root_clus && !StrCmp(name,GS_SNAP_DIR)) {
+    if (!(fuf_flags&FUF_JUST_FILES) && GsLookup(v,GS_SNAP_DIR,&snap)) {
+      MemCpy(&_res->attr,&snap,CDIR_SIZE);
+      res=TRUE;
+    }
+  } else if (e=GsTreeAt(v,cur_dir_clus,&n)) {
     for (i=0;i<n && !res;i++)
       if (!StrCmp(e[i].name,name) &&
 	    !((fuf_flags&FUF_JUST_DIRS) && !(e[i].attr&RS_ATTR_DIR)) &&
@@ -132,8 +154,10 @@ Bool GsDrvCd(U8 *name,I64 cur_dir_clus)
 Bool GsDrvMkDir(CDrv *dv,U8 *cur_dir,U8 *name,I64 entry_cnt)
 {
   U8 *path=GsDrvPath(cur_dir,name);
-  Bool unlock=DrvLock(dv),res=GsMkDir(GsDrvVol(dv),path);
+  Bool unlock=DrvLock(dv),res=FALSE;
   no_warn entry_cnt;
+  if (!GsDrvReadOnly(path))
+    res=GsMkDir(GsDrvVol(dv),path);
   if (unlock)
     DrvUnlock(dv);
   Free(path);
@@ -149,10 +173,15 @@ CDirEntry *GsDrvFilesFind2(U8 *files_find_mask,I64 fuf_flags,CDirEntry *parent)
   CGsPtr p;
   CDirEntry *res=NULL,*tmpde;
   I64 i,n;
-  if (!GsFind(v,Fs->cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
+  if (!GsLookup(v,Fs->cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
     return NULL;
   GsEntryPtr(&d,&p);
-  if (!(e=GsTreeP(v,&p,&n)))
+  if (d.addr==GS_SNAP_CLUS) {//Listing /.snap: one directory per snapshot
+    if (!(e=GsSnapList(v,&n))) {
+      e=CAlloc(128);
+      n=0;
+    }
+  } else if (!(e=GsTreeP(v,&p,&n)))
     return NULL;
   tmp=CAlloc((n+2)*128);	//".", "..", then the real entries
   tmp[0].attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
@@ -209,7 +238,7 @@ I64 GsDrvFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,
   U8 *path;
   I64 i,n,res=0;
   Bool unlock;
-  if (!GsFind(v,cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
+  if (GsDrvReadOnly(cur_dir) || !GsFind(v,cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
     return 0;
   GsEntryPtr(&d,&p);
   if (!(e=GsTreeP(v,&p,&n)))
@@ -286,7 +315,8 @@ U8 GsMountA(U8 *filename,U8 drv_let)
 public U8 GsMount(U8 *filename,U8 drv_let=0)
 {//Mount a volume file as a drive. Returns the drive letter, 0 on failure.
 //drv_let, if given, must be Q, R or S.
-  U8 *abs_name=FileNameAbs(filename),res;
+  U8 *abs_name=FileNameAbs(filename);
+  I64 res;
   if (Fs==adam_task)
     res=GsMountA(abs_name,drv_let);
   else {

@@ -231,17 +231,29 @@ def part_drive(args, run_id, work):
     expect("mounted as R", fact.get("MOUNT"), "R")
     expect("CopyTree as one batch: head untouched until GsEnd, then written", fact.get("BATCH"), "1 1")
     expect("files at the snapshot", names(d, "drive"),
-           ["Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Sub/Deep/", "Tree/Sub/Deep/Big.BIN", "Tree/Sub/Note.TXT",
-            "Tree/Text.TXT", "Z.TXT.Z"])
-    expect("files at head", names(d), ["Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Text.TXT", "Z.TXT.Z"])
+           ["L.TXT", "Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Sub/Deep/", "Tree/Sub/Deep/Big.BIN",
+            "Tree/Sub/Note.TXT", "Tree/Text.TXT", "Z.TXT.Z"])
+    expect("files at head", names(d), ["L.TXT", "Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Text.TXT", "X.TXT", "Z.TXT.Z"])
     expect("CopyTree: Big.BIN", cat(d, "Tree/Sub/Deep/Big.BIN", "drive") == big, True)
     expect("CopyTree: Note.TXT", cat(d, "Tree/Sub/Note.TXT", "drive"), b"plain text file")
     expect("FileWrite of a .Z file", cat(d, "Z.TXT.Z") == para, True)
     expect("FileRead of a .Z file", fact.get("ZREAD"), f"{len(para)} {hashlib.sha256(para).hexdigest()}")
     expect("FileFind", fact.get("FIND"), "1 0")
     expect("running a HolyC file from the drive", fact.get("EXE"), "33")
-    expect("FilesFind after deleting", fact.get("COUNT"), "3")
+    expect("FilesFind after deleting", fact.get("COUNT"), "4")
     expect("block reads work, block writes are refused", fact.get("CFILE"), "1 0")
+    expect(".snap: a file found by snapshot directory, by reference, and not in a snapshot that is not there",
+           fact.get("SNAPFIND"), "1 1 0")
+    expect(".snap: FileRead, Cd and a relative FileFind inside a snapshot", fact.get("SNAPREAD"),
+           "1 1 1 /.snap/drive/Tree")
+    expect(".snap: FileWrite, DirMk and Del are refused", fact.get("SNAPWRITE"), "0 0 0")
+    listing = (fact.get("SNAPLIST") or "").split()
+    expect(".snap is not listed in the root", listing[:1], ["0"])
+    dup = [n for n in listing[1:] if n.startswith("after_del~")]
+    expect(".snap lists one directory per snapshot, a repeated name told apart by hash",
+           (sorted(set(listing[1:]) - set(dup)), len(dup), len(dup[0]) if dup else 0),
+           (["after_del", "drive"], 1, len("after_del~") + 4))
+    expect("GsDiffFile: changed lines, and an unchanged file", fact.get("DIFFFILE"), "3 0 -2 b|+2 B|+5 e|")
     back = tool("redsea.py", "cat", "vm", "Home/GsBack.HC", "--drive", SCRATCH, check=False)
     expect("Copy from the drive back to C:", back.stdout, b"I64 gs_d_probe=11*3;\n")
     if len(FAILS) == before:

@@ -281,8 +281,9 @@ def main():
     print(f"2. the installer finished ({(time.time() - started) / 60:.0f} min)")
 
     tool("vm.py", "boot", "--drive", "C")
-    guest("if (blkdev.boot_drv_let=='C' && Let2Drv(':')->fs_type==FSt_GLASSSEA && GsVol('C')) @DONE@",
-          "the installed system is not running from GlassSea")
+    guest("if (blkdev.boot_drv_let=='C' && Let2Drv(':')->fs_type==FSt_GLASSSEA && GsVol('C') && "
+          'FileFind("C:/.snap/installed/StartOS.HC.Z")) @DONE@',
+          "the installed system is not running from GlassSea, or its first snapshot cannot be read under /.snap")
     path = healthy("after installing")
     log = tool("glasssea.py", "log", path).stdout.decode(errors="replace")
     if "installed" not in log:

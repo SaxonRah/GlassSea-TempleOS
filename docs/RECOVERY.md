@@ -23,6 +23,8 @@ So: break something, reboot, watch it fail, reboot again, and the system is
 back with a list of what broke it. Nothing is lost:
 
     GsDiff(GsVol('C'),"head","failed boot");                    // the list again
+    GsDiffFile(GsVol('C'),"/HomeSys.HC.Z","head","failed boot"); // what broke, line by line
+    Ed("C:/.snap/failed_boot/HomeSys.HC.Z");                    // the broken file, read-only
     GsRestore(GsVol('C'),"/Home/MyFile.HC.Z","failed boot");    // one file from the broken state
     GsRollback(GsVol('C'),"failed boot");                       // or all of it, to fix it properly
 

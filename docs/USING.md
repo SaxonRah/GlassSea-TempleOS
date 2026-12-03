@@ -57,6 +57,37 @@ ones the "after every write" setting makes.
 One line per file: `A` added, `D` deleted, `M` modified. Directories whose
 hash is the same are not even opened, so this is fast on a whole system.
 
+### Looking at old versions
+
+Every snapshot is also a read-only directory under `/.snap`:
+
+    Dir("C:/.snap");                                   // one directory per snapshot
+    Ed("C:/.snap/installed/Kernel/KMain.HC.Z");        // the file as it was
+    Copy("C:/.snap/installed/Home/*","C:/Home");       // bring files back
+    #include "C:/.snap/before_I_break_it/Home/Test.HC"
+
+So every TempleOS command works on history. A snapshot's directory has the
+snapshot's name, with spaces and other characters that cannot be in a file
+name turned into `_`. If a newer snapshot already has that name, or there is
+no name, `~` and the first digits of the snapshot's hash are added (shown by
+`Dir`). The references `GsDiff` takes work too: `C:/.snap/~1/...`.
+
+`/.snap` does not show up in `Dir("C:/")`, so nothing that walks the whole
+drive wanders into history. Nothing under it can be written.
+
+What changed inside one file, line by line:
+
+    GsDiffFile(GsVol('C'),"/Kernel/KMain.HC.Z","before I break it");
+
+    -  12 old line 12, which went
+    +  12 the line that is there now
+
+A third argument compares against another snapshot and not the current
+files. For a side-by-side review where you choose what to take, TempleOS's
+own `Diff` works on a snapshot directory:
+
+    Diff("C:/Kernel/KMain.HC.Z","C:/.snap/before_I_break_it/Kernel/KMain.HC.Z");
+
 ### Going back
 
     GsRollback(GsVol('C'),"before I break it");      // every file
