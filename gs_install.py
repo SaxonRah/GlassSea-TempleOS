@@ -76,7 +76,7 @@ def main():
     if r.returncode or "drive: a mounted volume works" not in out:
         sys.exit("gs_install: the patched kernel booted but the tests did not all pass.\n"
                  "To go back:  python vm.py snap load before-patch")
-    print('GlassSea is installed. In TempleOS:  #include "C:/GlassSea/GsLoad";')
+    print("GlassSea is installed. Drive Q: in TempleOS is a GlassSea volume, mounted at every boot.")
 
 
 if __name__ == "__main__":

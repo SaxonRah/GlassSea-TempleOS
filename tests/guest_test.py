@@ -10,7 +10,7 @@ directory it reports must match the host's view.
 Part 2 (write): the guest formats and changes volumes on C:; the host pulls
 them out, runs `glasssea.py check` on each, and compares their contents.
 Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
-drive Q and uses it through ordinary TempleOS commands. Skipped on a stock
+drive R and uses it through ordinary TempleOS commands. Skipped on a stock
 kernel.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
@@ -148,6 +148,20 @@ def part_write(args, run_id, work):
     expect("guest reads back its own .Z file", fact.get("ZREAD"), f"{len(para)} {hashlib.sha256(para).hexdigest()}")
     expect("read-only volume refuses writes", fact.get("READONLY"), "0")
 
+    b = pull("GsB.BIN.C", work)                           # 43 changes made in one batch
+    healthy("batched volume", b)
+    v = gs.Volume(b)
+    expect("B head", fact.get("B"), f"{v.seq} {v.tail} {v.root[2].hex()}")
+    expect("batch: one head write", v.seq, 2)
+    v.f.close()
+    expect("batch: changes visible before GsEnd, nothing on disk yet", fact.get("PENDING"), "1 0 1")
+    expect("batch: GsEnd", fact.get("BATCH"), "1")
+    expect("batch: files", names(b), ["D/", "D/E/", "D/E/X.TXT"] + [f"D/F{i:02d}.TXT" for i in range(40) if i != 5] + ["M/"])
+    expect("batch: a file", cat(b, "D/F17.TXT"), b"/D/F17.TXT")
+    out = text(tool("glasssea.py", "check", b, check=False)).split("\n")[0]
+    # the first empty root plus D/E, D, M and the new root; the deleted file's data is the second orphan
+    expect("batch: each directory written once", out, "46 objects (41 files, 5 directories, 0 snapshots), 2 unreachable")
+
     f = pull("GsF.BIN.C", work)                           # too small for the big file
     healthy("full volume", f)
     v = gs.Volume(f)
@@ -166,7 +180,7 @@ def part_write(args, run_id, work):
     expect("Hello.HC still there", cat(h, "Hello.HC"), b"I64 gs_exe_probe=6*7;\n")
     expect("no guest file in the earlier snapshot", cat(h, "Guest.TXT", "second"), None)
     if len(FAILS) == before:
-        print(f"write: three guest-written volumes pass check and match expectations ({secs:.0f}s)")
+        print(f"write: four guest-written volumes pass check and match expectations ({secs:.0f}s)")
 
 
 def part_drive(args, run_id, work):
@@ -181,7 +195,8 @@ def part_drive(args, run_id, work):
     para = b"GlassSea is a sea of glass. " * 200
     d = pull("GsD.BIN.C", work)
     healthy("volume used as a drive", d)
-    expect("mounted as Q", fact.get("MOUNT"), "Q")
+    expect("mounted as R", fact.get("MOUNT"), "R")
+    expect("CopyTree as one batch: head untouched until GsEnd, then written", fact.get("BATCH"), "1 1")
     expect("files at the snapshot", names(d, "drive"),
            ["Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Sub/Deep/", "Tree/Sub/Deep/Big.BIN", "Tree/Sub/Note.TXT",
             "Tree/Text.TXT", "Z.TXT.Z"])
@@ -238,7 +253,7 @@ def main():
             f.write(data)
     for n in ("Sha256.HC", "GlassSea.HC", "GsDrv.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
-    for n in ("GsTest.HC", "GsWTest.HC", "GsDTest.HC"):
+    for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
         f.write(f"#define GS_RUN_ID {run_id}\n")

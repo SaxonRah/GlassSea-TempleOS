@@ -1,5 +1,6 @@
 //Guest half of the drive test in tests/guest_test.py: a GlassSea volume
-//mounted as drive Q and used through ordinary TempleOS file commands.
+//mounted as drive R and used through ordinary TempleOS file commands.
+//(Q is left alone: it is the main volume mounted at boot.)
 //Needs the kernel patch from kpatch.py.
 #include "T:/RunId"
 
@@ -9,40 +10,43 @@ gd_o=gd_out;
 *gd_o=0;
 gd_o+=StrLen(StrPrint(gd_o,"RUN %d\n",GS_RUN_ID));
 
+Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
+
 #ifdef FSt_GLASSSEA
-#include "T:/Sha256"
-#include "T:/GlassSea"
-#include "T:/GsDrv"
 
 U0 GdSetup()
 {
   CGsVol *v;
   U8 *text=MAlloc(8192),*buf,sum[32],hex[65];
   CDirEntry de;
-  I64 i,size;
-  if (GsVol('Q'))
-    GsUnmount('Q');
+  I64 i,size,seq,ok;
+  if (GsVol('R'))
+    GsUnmount('R');
   if (!(v=GsFmt("C:/Home/GsD.BIN.C",16384))) {
     gd_o+=StrLen(StrPrint(gd_o,"ERROR fmt\n"));
     return;
   }
   GsClose(v);
-  gd_o+=StrLen(StrPrint(gd_o,"MOUNT %c\n",GsMount("C:/Home/GsD.BIN.C",'Q')));
-  CopyTree("T:/Tree","Q:/Tree");
-  FileWrite("Q:/New.TXT","direct",6);
+  gd_o+=StrLen(StrPrint(gd_o,"MOUNT %c\n",GsMount("C:/Home/GsD.BIN.C",'R')));
+  GsBegin(GsVol('R'));	//The whole copy as one batch
+  CopyTree("T:/Tree","R:/Tree");
+  seq=GsVol('R')->seq;	//Still the freshly formatted head: nothing written yet
+  ok=GsEnd(GsVol('R'));
+  gd_o+=StrLen(StrPrint(gd_o,"BATCH %d %d\n",seq,ok));
+  FileWrite("R:/New.TXT","direct",6);
   *text=0;
   for (i=0;i<200;i++)
     CatPrint(text,"GlassSea is a sea of glass. ");
-  FileWrite("Q:/Z.TXT.Z",text,StrLen(text));
-  if (buf=FileRead("Q:/Z.TXT.Z",&size)) {
+  FileWrite("R:/Z.TXT.Z",text,StrLen(text));
+  if (buf=FileRead("R:/Z.TXT.Z",&size)) {
     Sha256(buf,size,sum);
     gd_o+=StrLen(StrPrint(gd_o,"ZREAD %d %s\n",size,Sha256Hex(sum,hex)));
     Free(buf);
   }
-  i=FileFind("Q:/Tree/Sub/Note.TXT",&de);
+  i=FileFind("R:/Tree/Sub/Note.TXT",&de);
   if (i)
     Free(de.full_name);
-  gd_o+=StrLen(StrPrint(gd_o,"FIND %d %d\n",i,FileFind("Q:/Tree/Nope.TXT")));
+  gd_o+=StrLen(StrPrint(gd_o,"FIND %d %d\n",i,FileFind("R:/Tree/Nope.TXT")));
   Free(text);
 }
 
@@ -65,29 +69,29 @@ U0 GdRest()
   CFile *f;
   U8 *blk=MAlloc(512);
   I64 ok;
-  Del("Q:/New.TXT");
-  GsSnap(GsVol('Q'),"drive");
-  DelTree("Q:/Tree/Sub/Deep");
-  Del("Q:/Tree/Sub/*");
-  tmpde=FilesFind("Q:/*",FUF_RECURSE|FUF_JUST_FILES);
+  Del("R:/New.TXT");
+  GsSnap(GsVol('R'),"drive");
+  DelTree("R:/Tree/Sub/Deep");
+  Del("R:/Tree/Sub/*");
+  tmpde=FilesFind("R:/*",FUF_RECURSE|FUF_JUST_FILES);
   gd_o+=StrLen(StrPrint(gd_o,"COUNT %d\n",GdCnt(tmpde)));
   DirTreeDel(tmpde);
   ok=0;
-  if (f=FOpen("Q:/Tree/Text.TXT","r")) {//Block reads work; block writes are refused.
+  if (f=FOpen("R:/Tree/Text.TXT","r")) {//Block reads work; block writes are refused.
     if (FBlkRead(f,blk,0,1) && !MemCmp(blk,"GlassSea is",11))
       ok=1;
     FClose(f);
   }
-  f=FOpen("Q:/Tree/W.TXT","w");
+  f=FOpen("R:/Tree/W.TXT","w");
   gd_o+=StrLen(StrPrint(gd_o,"CFILE %d %d\n",ok,f!=NULL));
-  Copy("Q:/Tree/Hello.HC","C:/Home/GsBack.HC");
+  Copy("R:/Tree/Hello.HC","C:/Home/GsBack.HC");
   Cd("C:/Home");
-  GsUnmount('Q');
+  GsUnmount('R');
   Free(blk);
 }
 
 GdSetup;
-ExeFile("Q:/Tree/Hello.HC");	//Compile and run a file that lives on the drive
+ExeFile("R:/Tree/Hello.HC");	//Compile and run a file that lives on the drive
 gd_o+=StrLen(StrPrint(gd_o,"EXE %d\n",gs_d_probe));
 GdRest;
 #else

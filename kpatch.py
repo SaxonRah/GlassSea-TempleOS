@@ -132,6 +132,21 @@ U0 GsKCopy(U8 *name)
   Free(bak);
 }
 
+U0 GsKHome()
+{//Load GlassSea at every boot: add one line to the home start-up file.
+  U8 *buf=FileRead("C:/Home/MakeHome.HC.Z"),*p,*res;
+  if (buf && !StrFind("GlassSea",buf)) {
+    if (p=StrFind("Cd(\\"..\\");;",buf)) {
+      *p=0;
+      res=MStrPrint("%s#include \\"C:/GlassSea/GsLoad\\"\\nCd(\\"..\\");;%s",buf,p+10);
+    } else
+      res=MStrPrint("%s\\n#include \\"C:/GlassSea/GsLoad\\"\\n",buf);
+    FileWrite("C:/Home/MakeHome.HC.Z",res,StrLen(res));
+    Free(res);
+  }
+  Free(buf);
+}
+
 U0 GsKRebuild()
 {//Answer BootHDIns's questions the way the TempleOS VM installer does.
   CATARep *head=NULL,*ata_drv=NULL,*atapi_drv=NULL;
@@ -153,6 +168,7 @@ DirMk("C:/Kernel/Stock");
 DirMk("C:/Kernel/Stock/BlkDev");
 DirMk("C:/GlassSea");
 Copy("T:/GlassSea/*","C:/GlassSea");
+GsKHome;
 @COPIES@
 GsKRebuild;
 FileWrite("C:/Home/GsKDone.TXT","@TAG@",StrLen("@TAG@"));

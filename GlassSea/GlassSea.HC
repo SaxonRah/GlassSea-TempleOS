@@ -56,6 +56,15 @@ class CGsCommit
   U8	name[144],reserved[256];
 };
 
+class CGsDirty
+{//A directory changed in memory and not yet written. See GsBegin().
+  CGsDirty *next;
+  U8	*path;	//"" for the root, else "A/B" with no leading slash
+  I64	id;	//Stands in for the tree's block address until it is written
+  CGsEntry *e;
+  I64	n;
+};
+
 class CGsVol
 {
   CFile	*f;
@@ -64,7 +73,15 @@ class CGsVol
   Bool	verify;	//Check every hash on read
   Bool	writable;
   CDrv	*dv;	//Set while mounted as a drive: see GsDrv.HC
+  CTask	*mem_task;	//Owns everything that outlives one call
+  I64	batch,next_fake;	//GsBegin() depth; counter for CGsDirty.id
+  Bool	failed;
+  CGsDirty *dirty;
+  I64	b_tail;	//State to return to if the batch fails
+  CGsPtr b_root,b_commit;
 };
+
+extern Bool GsFlush(CGsVol *v,U8 *label=NULL);
 
 #define GS_POLICY_EVERY_WRITE	1
 #define GS_COMMIT_AUTO		1
@@ -85,8 +102,12 @@ Bool GsHeadOk(CGsHead *h)
 }
 
 public U0 GsClose(CGsVol *v)
-{
+{//Anything still pending in a batch is written first.
   if (v) {
+    if (v->batch) {
+      v->batch=0;
+      GsFlush(v);
+    }
     if (v->f)
       FClose(v->f);
     Free(v);
@@ -101,6 +122,7 @@ public CGsVol *GsOpen(U8 *filename,Bool write=FALSE)
   CGsHead *a=MAlloc(512),*b=MAlloc(512),*best=NULL;
   v->verify=TRUE;
   v->writable=write;
+  v->mem_task=Fs;
   if (write)
     flags="wc+";
   else if (IsDotC(filename))
@@ -221,6 +243,39 @@ public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
   return res;
 }
 
+CGsDirty *GsDirtyById(CGsVol *v,I64 id)
+{
+  CGsDirty *d=v->dirty;
+  while (d && d->id!=id)
+    d=d->next;
+  return d;
+}
+
+public CGsEntry *GsTreeAt(CGsVol *v,I64 addr,I64 *_n)
+{//Entries of the directory whose tree is at addr. A directory changed in
+//the current batch is answered from memory.
+  CGsDirty *d;
+  CGsEntry *res;
+  I64 size;
+  if (d=GsDirtyById(v,addr)) {
+    res=MAlloc((d->n+1)*128);
+    MemCpy(res,d->e,d->n*128);
+    *_n=d->n;
+  } else {
+    res=GsLoadAt(v,addr,GS_TREE,&size);
+    *_n=size/128;
+  }
+  return res;
+}
+
+public CGsEntry *GsTreeP(CGsVol *v,CGsPtr *p,I64 *_n)
+{//Like GsTreeAt() but verified against a full pointer when read from disk.
+  if (GsDirtyById(v,p->addr))
+    return GsTreeAt(v,p->addr,_n);
+  *_n=p->size/128;
+  return GsLoad(v,p,GS_TREE);
+}
+
 public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
 {//Look up a path. The root itself comes back as a directory entry.
   U8 name[64],*tree;
@@ -245,10 +300,9 @@ public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
     if (!(res->attr&RS_ATTR_DIR))
       return FALSE;
     GsEntryPtr(res,&p);
-    if (!(tree=GsLoad(v,&p,GS_TREE)))
+    if (!(tree=GsTreeP(v,&p,&n)))
       return FALSE;
     found=FALSE;
-    n=p.size/128;
     e=tree;
     for (i=0;i<n && !found;i++)
       if (!StrCmp(e[i].name,name)) {
@@ -298,9 +352,8 @@ public U0 GsDir(CGsVol *v,U8 *path="/")
     return;
   }
   GsEntryPtr(&d,&p);
-  if (!(tree=GsLoad(v,&p,GS_TREE)))
+  if (!(tree=GsTreeP(v,&p,&n)))
     return;
-  n=p.size/128;
   e=tree;
   "DATE_ TIME_ ____SIZE HASH________ NAME\n";
   for (i=0;i<n;i++) {
@@ -408,13 +461,6 @@ U0 GsHeadWrite(CGsVol *v)
   Free(h);
 }
 
-Bool GsTreeAppend(CGsVol *v,CGsEntry *e,I64 n,CGsPtr *out)
-{
-  U8 sum[32];
-  GsHash(GS_TREE,e,n*128,sum);
-  return GsAppend(v,GS_TREE,e,n*128,sum,out);
-}
-
 Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto)
 {//Snapshot the current root. Moves v->commit; the caller writes the head.
   CGsCommit *c=CAlloc(512);
@@ -433,154 +479,345 @@ Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto)
   return res;
 }
 
-Bool GsEdit(CGsVol *v,CGsPtr *old,U8 *path,CGsEntry *leaf,CGsPtr *out)
-{//Make a copy of the tree at old (NULL=no such directory yet) in which the
-//entry named by path is replaced by leaf, or removed if leaf is NULL.
-//Directories on the way are created as needed.
-  U8 name[64],sum[32],*tree=NULL;
-  CGsEntry *e,*ne=leaf,de;
-  CGsPtr sub,oldsub,*psub=NULL;
-  I64 i,j=-1,k,n=0;
-  Bool res;
-  while (*path=='/')
-    path++;
-  i=0;
-  while (*path && *path!='/' && i<63)
-    name[i++]=*path++;
-  name[i]=0;
-  while (*path=='/')
-    path++;
-  if (!i || i>37) {
-    "GlassSea: bad name '%s'\n",name;
-    return FALSE;
+//**************** Batches ****************
+//Changing a file means changing its directory, that directory's parent, and
+//so on up to the root. Written one at a time, each change appends a fresh
+//copy of every directory on the path. Inside a batch the changed directories
+//are kept in memory and each is written once, when the batch ends:
+//
+//  GsBegin(v);  ...any number of writes and deletes...  GsEnd(v);
+//
+//Nothing in a batch is on disk until GsEnd() returns, and if it fails the
+//volume is exactly as it was at GsBegin(). Batches nest. A change made
+//outside any batch is simply a batch of one.
+
+U8 *GsNorm(U8 *path)
+{//"/A//B/" -> "A/B"
+  U8 *res=MAlloc(StrLen(path)+1),*dst=res;
+  while (*path) {
+    while (*path=='/')
+      path++;
+    if (*path && dst!=res)
+      *dst++='/';
+    while (*path && *path!='/')
+      *dst++=*path++;
   }
-  if (old) {
-    if (!(tree=GsLoad(v,old,GS_TREE)))
-      return FALSE;
-    n=old->size/128;
-  }
-  e=CAlloc((n+1)*128);
-  if (tree) {
-    MemCpy(e,tree,n*128);
-    Free(tree);
-  }
-  for (i=0;i<n;i++)
-    if (!StrCmp(e[i].name,name))
-      j=i;
-  if (*path) {//More path to go: name is a directory.
-    if (j>=0) {
-      if (!(e[j].attr&RS_ATTR_DIR)) {
-	"GlassSea: %s is a file, not a directory\n",name;
-	Free(e);
-	return FALSE;
-      }
-      GsEntryPtr(&e[j],&oldsub);
-      psub=&oldsub;
-    } else if (!leaf) {
-      Free(e);
-      return FALSE;
-    }
-    if (!GsEdit(v,psub,path,leaf,&sub)) {
-      Free(e);
-      return FALSE;
-    }
-    if (j>=0 && !MemCmp(e[j].hash,sub.hash,32)) {//Unchanged below.
-      MemCpy(out,old,sizeof(CGsPtr));
-      Free(e);
-      return TRUE;
-    }
-    MemSet(&de,0,sizeof(CGsEntry));
-    de.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
-    de.addr=sub.addr;
-    de.size=sub.size;
-    MemCpy(de.hash,sub.hash,32);
-    de.datetime=Now;
-    ne=&de;
-  } else if (!leaf && j<0) {
-    Free(e);
-    return FALSE;
-  }
-  if (j>=0) {//Take the old entry out.
-    for (i=j;i<n-1;i++)
-      MemCpy(&e[i],&e[i+1],sizeof(CGsEntry));
-    n--;
-  }
-  if (ne) {//Put the new one in, keeping names sorted.
-    MemSet(ne->name,0,38);
-    StrCpy(ne->name,name);
-    k=n;
-    for (i=n-1;i>=0;i--)
-      if (StrCmp(e[i].name,name)>0)
-	k=i;
-    for (i=n;i>k;i--)
-      MemCpy(&e[i],&e[i-1],sizeof(CGsEntry));
-    MemCpy(&e[k],ne,sizeof(CGsEntry));
-    n++;
-  }
-  GsHash(GS_TREE,e,n*128,sum);
-  if (old && !MemCmp(sum,old->hash,32)) {
-    MemCpy(out,old,sizeof(CGsPtr));
-    res=TRUE;
-  } else
-    res=GsAppend(v,GS_TREE,e,n*128,sum,out);
-  Free(e);
+  *dst=0;
   return res;
 }
 
-Bool GsFinish(CGsVol *v,CGsPtr *new_root,U8 *label=NULL)
-{//Complete a change: snapshot if asked or if the policy says so, then
-//publish. With no label and no change, nothing is written.
-  if (!label && !MemCmp(new_root->hash,v->root.hash,32))
-    return TRUE;
-  MemCpy(&v->root,new_root,sizeof(CGsPtr));
-  if (label) {
-    if (!GsCommitAppend(v,label,FALSE))
-      return FALSE;
-  } else if (v->policy&GS_POLICY_EVERY_WRITE)
-    if (!GsCommitAppend(v,"",TRUE))
-      return FALSE;
+U0 GsParent(U8 *norm,U8 **_parent,U8 **_name)
+{//MAlloced copies of the parent path and the last name of a normal path.
+  U8 *p=norm+StrLen(norm),*parent;
+  while (p>norm && *p!='/')
+    p--;
+  if (*p=='/') {
+    *_name=StrNew(p+1);
+    parent=StrNew(norm);
+    parent[p-norm]=0;
+    *_parent=parent;
+  } else {
+    *_name=StrNew(norm);
+    *_parent=StrNew("");
+  }
+}
+
+CGsDirty *GsDirtyByPath(CGsVol *v,U8 *norm)
+{
+  CGsDirty *d=v->dirty;
+  while (d && StrCmp(d->path,norm))
+    d=d->next;
+  return d;
+}
+
+I64 GsEntIdx(CGsDirty *d,U8 *name)
+{
+  I64 i;
+  for (i=0;i<d->n;i++)
+    if (!StrCmp(d->e[i].name,name))
+      return i;
+  return -1;
+}
+
+U0 GsEntDel(CGsDirty *d,I64 i)
+{
+  for (;i<d->n-1;i++)
+    MemCpy(&d->e[i],&d->e[i+1],sizeof(CGsEntry));
+  d->n--;
+}
+
+U0 GsEntIns(CGsVol *v,CGsDirty *d,CGsEntry *ne)
+{//Add an entry, keeping names in byte order.
+  CGsEntry *e=MAlloc((d->n+1)*128,v->mem_task);
+  I64 i,k=d->n;
+  for (i=d->n-1;i>=0;i--)
+    if (StrCmp(d->e[i].name,ne->name)>0)
+      k=i;
+  MemCpy(e,d->e,k*128);
+  MemCpy(&e[k],ne,128);
+  MemCpy(&e[k+1],&d->e[k],(d->n-k)*128);
+  Free(d->e);
+  d->e=e;
+  d->n++;
+}
+
+CGsDirty *GsDirtyNew(CGsVol *v,U8 *norm,I64 id,CGsEntry *e,I64 n)
+{
+  CGsDirty *d=CAlloc(sizeof(CGsDirty),v->mem_task);
+  d->path=StrNew(norm,v->mem_task);
+  d->id=id;
+  d->e=MAlloc((n+1)*128,v->mem_task);
+  if (n)
+    MemCpy(d->e,e,n*128);
+  d->n=n;
+  d->next=v->dirty;
+  v->dirty=d;
+  return d;
+}
+
+U0 GsDirtyFree(CGsVol *v,CGsDirty *d)
+{//Unlink and free one record.
+  CGsDirty *prev=v->dirty;
+  if (prev==d)
+    v->dirty=d->next;
+  else {
+    while (prev && prev->next!=d)
+      prev=prev->next;
+    if (prev)
+      prev->next=d->next;
+  }
+  Free(d->path);
+  Free(d->e);
+  Free(d);
+}
+
+U0 GsDirtyDrop(CGsVol *v,U8 *norm)
+{//Forget pending changes to a directory and everything under it.
+  CGsDirty *d=v->dirty,*d1;
+  I64 len=StrLen(norm);
+  while (d) {
+    d1=d->next;
+    if (!StrNCmp(d->path,norm,len) && (!d->path[len] || d->path[len]=='/'))
+      GsDirtyFree(v,d);
+    d=d1;
+  }
+}
+
+CGsDirty *GsDirtyGet(CGsVol *v,U8 *norm,Bool create)
+{//The in-memory copy of a directory, loading it (and with create, making
+//it and its parents) as needed.
+  CGsDirty *d,*pd;
+  CGsEntry *e,ne;
+  CGsPtr p;
+  U8 *parent,*name;
+  I64 i,n;
+  if (d=GsDirtyByPath(v,norm))
+    return d;
+  if (!*norm) {
+    if (!(e=GsLoad(v,&v->root,GS_TREE)))
+      return NULL;
+    d=GsDirtyNew(v,norm,v->root.addr,e,v->root.size/128);
+    Free(e);
+    return d;
+  }
+  GsParent(norm,&parent,&name);
+  d=NULL;
+  if (StrLen(name)>37)
+    "GlassSea: name too long: %s\n",name;
+  else if (pd=GsDirtyGet(v,parent,create)) {
+    i=GsEntIdx(pd,name);
+    if (i>=0) {
+      if (!(pd->e[i].attr&RS_ATTR_DIR))
+	"GlassSea: %s is a file, not a directory\n",name;
+      else {
+	GsEntryPtr(&pd->e[i],&p);
+	if (e=GsTreeP(v,&p,&n)) {
+	  d=GsDirtyNew(v,norm,p.addr,e,n);
+	  Free(e);
+	}
+      }
+    } else if (create) {//A new directory: give it a stand-in address
+      v->next_fake++;
+      d=GsDirtyNew(v,norm,v->blocks+v->next_fake,NULL,0);
+      MemSet(&ne,0,sizeof(CGsEntry));
+      ne.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
+      StrCpy(ne.name,name);
+      ne.addr=d->id;
+      ne.datetime=Now;
+      GsEntIns(v,pd,&ne);
+    }
+  }
+  Free(parent);
+  Free(name);
+  return d;
+}
+
+Bool GsApply(CGsVol *v,U8 *path,CGsEntry *leaf)
+{//Replace the entry at path with leaf, or remove it if leaf is NULL.
+  U8 *norm=GsNorm(path),*parent,*name;
+  CGsDirty *d;
+  I64 i;
+  Bool res=FALSE;
+  if (!*norm) {
+    Free(norm);
+    return FALSE;
+  }
+  GsParent(norm,&parent,&name);
+  if (StrLen(name)>37)
+    "GlassSea: name too long: %s\n",name;
+  else if (d=GsDirtyGet(v,parent,leaf!=NULL)) {
+    i=GsEntIdx(d,name);
+    if (i>=0) {
+      if (d->e[i].attr&RS_ATTR_DIR)
+	GsDirtyDrop(v,norm);
+      GsEntDel(d,i);
+      res=TRUE;
+    }
+    if (leaf) {
+      MemSet(leaf->name,0,38);
+      StrCpy(leaf->name,name);
+      GsEntIns(v,d,leaf);
+      res=TRUE;
+    }
+  }
+  Free(parent);
+  Free(name);
+  Free(norm);
+  return res;
+}
+
+U0 GsBatchSave(CGsVol *v)
+{
+  v->b_tail=v->tail;
+  MemCpy(&v->b_root,&v->root,sizeof(CGsPtr));
+  MemCpy(&v->b_commit,&v->commit,sizeof(CGsPtr));
+  v->failed=FALSE;
+}
+
+U0 GsBatchUndo(CGsVol *v)
+{//Back to where the batch began. Nothing it appended is reachable.
+  while (v->dirty)
+    GsDirtyFree(v,v->dirty);
+  v->tail=v->b_tail;
+  MemCpy(&v->root,&v->b_root,sizeof(CGsPtr));
+  MemCpy(&v->commit,&v->b_commit,sizeof(CGsPtr));
+  v->failed=FALSE;
+}
+
+I64 GsDepth(U8 *norm)
+{
+  I64 res=0;
+  if (*norm)
+    res=1+StrOcc(norm,'/');
+  return res;
+}
+
+Bool GsFlush(CGsVol *v,U8 *label=NULL)
+{//Write every changed directory once, deepest first, then the head.
+//With a label, also take a snapshot.
+  CGsDirty *d,*best,*pd;
+  CGsPtr p,new_root;
+  U8 sum[32],*parent,*name;
+  I64 i;
+  Bool ok=!v->failed;
+  MemCpy(&new_root,&v->root,sizeof(CGsPtr));
+  while (ok && v->dirty) {
+    best=v->dirty;
+    for (d=v->dirty;d;d=d->next)
+      if (GsDepth(d->path)>GsDepth(best->path))
+	best=d;
+    d=best;
+    GsHash(GS_TREE,d->e,d->n*128,sum);
+    if (!*d->path) {
+      if (MemCmp(sum,v->root.hash,32))
+	ok=GsAppend(v,GS_TREE,d->e,d->n*128,sum,&new_root);
+    } else {
+      GsParent(d->path,&parent,&name);
+      if (!(pd=GsDirtyGet(v,parent,FALSE)) || (i=GsEntIdx(pd,name))<0)
+	ok=FALSE;
+      else if (pd->e[i].addr>=v->blocks || MemCmp(pd->e[i].hash,sum,32)) {
+	if (ok=GsAppend(v,GS_TREE,d->e,d->n*128,sum,&p)) {
+	  pd->e[i].addr=p.addr;
+	  pd->e[i].size=p.size;
+	  MemCpy(pd->e[i].hash,sum,32);
+	  pd->e[i].datetime=Now;
+	}
+      }
+      Free(parent);
+      Free(name);
+    }
+    if (ok)
+      GsDirtyFree(v,d);
+  }
+  if (!ok) {
+    GsBatchUndo(v);
+    return FALSE;
+  }
+  if (!label && !MemCmp(new_root.hash,v->root.hash,32))
+    return TRUE;	//Nothing changed, nothing written
+  MemCpy(&v->root,&new_root,sizeof(CGsPtr));
+  if (label)
+    ok=GsCommitAppend(v,label,FALSE);
+  else if (v->policy&GS_POLICY_EVERY_WRITE)
+    ok=GsCommitAppend(v,"",TRUE);
+  if (!ok) {
+    GsBatchUndo(v);
+    return FALSE;
+  }
   GsHeadWrite(v);
+  GsBatchSave(v);
   return TRUE;
 }
 
-Bool GsChange(CGsVol *v,U8 *path,CGsEntry *leaf)
-{//Apply one tree edit as a transaction; on failure the volume is untouched.
-  CGsPtr new_root,old_root,old_commit;
-  I64 old_tail=v->tail;
-  MemCpy(&old_root,&v->root,sizeof(CGsPtr));
-  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
-  if (GsEdit(v,&v->root,path,leaf,&new_root) && GsFinish(v,&new_root))
+public U0 GsBegin(CGsVol *v)
+{//Start a batch: see the note above.
+  if (!v->batch++)
+    GsBatchSave(v);
+}
+
+public Bool GsEnd(CGsVol *v)
+{//End a batch. The outermost GsEnd() writes it; FALSE means it was undone.
+  if (v->batch>0 && --v->batch)
     return TRUE;
-  v->tail=old_tail;
-  MemCpy(&v->root,&old_root,sizeof(CGsPtr));
-  MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
-  return FALSE;
+  return GsFlush(v);
+}
+
+Bool GsDone(CGsVol *v,Bool ok)
+{//End an operation's own batch. A failed batch-of-one is undone entirely.
+  if (!ok && v->batch==1)
+    v->failed=TRUE;
+  return GsEnd(v) && ok;
+}
+
+Bool GsSync(CGsVol *v)
+{//Write what is pending without ending the batch.
+  if (v->batch)
+    return GsFlush(v);
+  return TRUE;
 }
 
 public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt=0)
 {//Store bytes exactly as given under path.
   CGsEntry e,old;
   CGsPtr p;
-  I64 old_tail=v->tail;
-  Bool res=FALSE;
+  Bool ok;
   MemSet(&e,0,sizeof(CGsEntry));
   e.attr=(attr&~RS_ATTR_DIR)|RS_ATTR_CONTIGUOUS;
   Sha256(buf,size,e.hash);
   if (GsFind(v,path,&old) && *old.name && !(old.attr&RS_ATTR_DIR) &&
 	old.size==size && !MemCmp(old.hash,e.hash,32))
     return TRUE;	//Same contents already there: nothing to do.
-  if (GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
+  GsBegin(v);
+  if (ok=GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
     e.addr=p.addr;
     e.size=size;
     if (cdt)
       e.datetime=cdt;
     else
       e.datetime=Now;
-    res=GsChange(v,path,&e);
-    if (!res)
-      v->tail=old_tail;
+    ok=GsApply(v,path,&e);
   }
-  return res;
+  return GsDone(v,ok);
 }
 
 public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
@@ -595,51 +832,51 @@ public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
   return res;
 }
 
-public Bool GsDel(CGsVol *v,U8 *path)
+public Bool GsDel(CGsVol *v,U8 *path,Bool quiet=FALSE)
 {//Remove a file or a whole directory.
-  if (GsChange(v,path,NULL))
-    return TRUE;
-  "GlassSea: can't delete %s\n",path;
-  return FALSE;
+  Bool ok;
+  if (!v->writable)
+    ok=FALSE;
+  else {
+    GsBegin(v);
+    ok=GsDone(v,GsApply(v,path,NULL));
+  }
+  if (!ok && !quiet)
+    "GlassSea: can't delete %s\n",path;
+  return ok;
 }
 
 public Bool GsMkDir(CGsVol *v,U8 *path)
 {//Make an empty directory (and any missing parents).
   CGsEntry e;
-  CGsPtr p;
-  I64 old_tail=v->tail;
+  U8 *norm;
+  Bool ok;
   if (GsFind(v,path,&e))
     return (e.attr&RS_ATTR_DIR)!=0;
-  MemSet(&e,0,sizeof(CGsEntry));
-  e.attr=RS_ATTR_DIR|RS_ATTR_CONTIGUOUS;
-  Sha256("",0,e.hash);
-  if (!GsAppend(v,GS_TREE,"",0,e.hash,&p))
+  if (!v->writable)
     return FALSE;
-  e.addr=p.addr;
-  e.datetime=Now;
-  if (GsChange(v,path,&e))
-    return TRUE;
-  v->tail=old_tail;
-  return FALSE;
+  norm=GsNorm(path);
+  GsBegin(v);
+  ok=GsDone(v,GsDirtyGet(v,norm,TRUE)!=NULL);
+  Free(norm);
+  return ok;
 }
 
 public Bool GsSnap(CGsVol *v,U8 *name)
-{//Take a named snapshot of the current files.
-  CGsPtr old_commit;
-  I64 old_tail=v->tail;
-  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
-  if (GsFinish(v,&v->root,name))
-    return TRUE;
-  v->tail=old_tail;
-  MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
-  return FALSE;
+{//Take a named snapshot of the current files, pending ones included.
+  if (!v->writable)
+    return FALSE;
+  if (!v->batch)
+    GsBatchSave(v);
+  return GsFlush(v,name);
 }
 
 public U0 GsPolicySet(CGsVol *v,I64 policy)
 {//0=snapshot on request, GS_POLICY_EVERY_WRITE=snapshot after every write.
-  if (v->writable) {
+  if (v->writable && GsSync(v)) {
     v->policy=policy;
     GsHeadWrite(v);
+    GsBatchSave(v);
   }
 }
 
@@ -675,27 +912,25 @@ public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root)
 public Bool GsRollback(CGsVol *v,U8 *ref)
 {//Make a snapshot's files current again. The state being left is
 //snapshotted first, so a rollback can itself be rolled back.
-  CGsPtr target,old_root,old_commit;
+  CGsPtr target;
   CGsCommit *c;
-  I64 old_tail=v->tail;
   Bool saved=FALSE;
-  if (!GsResolve(v,ref,&target))
+  if (!v->writable || !GsSync(v) || !GsResolve(v,ref,&target))
     return FALSE;
   if (!MemCmp(target.hash,v->root.hash,32))
     return TRUE;
-  MemCpy(&old_root,&v->root,sizeof(CGsPtr));
-  MemCpy(&old_commit,&v->commit,sizeof(CGsPtr));
+  GsBatchSave(v);
   if (v->commit.addr && (c=GsLoad(v,&v->commit,GS_COMMIT))) {
     saved=!MemCmp(c->root.hash,v->root.hash,32);
     Free(c);
   }
   if (!saved && !GsCommitAppend(v,"before rollback",TRUE)) {
-    v->tail=old_tail;
-    MemCpy(&v->commit,&old_commit,sizeof(CGsPtr));
+    GsBatchUndo(v);
     return FALSE;
   }
   MemCpy(&v->root,&target,sizeof(CGsPtr));
   GsHeadWrite(v);
+  GsBatchSave(v);
   return TRUE;
 }
 
@@ -758,6 +993,7 @@ U0 GsDiffTree(CGsVol *v,CGsPtr *a,CGsPtr *b,U8 *prefix)
 public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
 {//Show what changed from a to b: A=added, D=deleted, M=modified.
   CGsPtr a,b;
+  GsSync(v);	//Compare what is on disk, so write anything pending first
   if (GsResolve(v,ref_a,&a) && GsResolve(v,ref_b,&b))
     GsDiffTree(v,&a,&b,"");
 }

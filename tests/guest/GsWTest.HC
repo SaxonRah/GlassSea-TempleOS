@@ -1,8 +1,7 @@
 //Guest half of the write test in tests/guest_test.py.
 //Creates and changes volumes on C:, which the host then pulls out and checks.
-#include "T:/Sha256"
-#include "T:/GlassSea"
 #include "T:/RunId"
+Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
 
 U8 *gw_out,*gw_o;
 gw_out=MAlloc(0x100000);
@@ -18,7 +17,8 @@ U0 GwReport(U8 *label,CGsVol *v)
 U0 GwTestMain()
 {
   CGsVol *v;
-  U8 *big=MAlloc(70000),*text=MAlloc(8192),*buf,sum[32],hex[65];
+  U8 *big=MAlloc(70000),*text=MAlloc(8192),*buf,sum[32],hex[65],name[64];
+  CGsEntry e;
   I64 i,seq,size;
   Bool r1,r2;
   gw_o+=StrLen(StrPrint(gw_o,"RUN %d\n",GS_RUN_ID));
@@ -80,6 +80,22 @@ U0 GwTestMain()
     r2=GsFileWrite(v,"/Small.TXT","fits",4);
     gw_o+=StrLen(StrPrint(gw_o,"FULL %d %d\n",r1,r2));
     GwReport("F",v);
+    GsClose(v);
+  }
+
+  if (v=GsFmt("C:/Home/GsB.BIN.C",4096)) {//Many changes, one batch.
+    GsBegin(v);
+    for (i=0;i<40;i++) {
+      StrPrint(name,"/D/F%02d.TXT",i);
+      GsFileWrite(v,name,name,StrLen(name));
+    }
+    GsFileWrite(v,"/D/E/X.TXT","x",1);
+    GsDel(v,"/D/F05.TXT");
+    GsMkDir(v,"/M");
+    gw_o+=StrLen(StrPrint(gw_o,"PENDING %d %d %d\n",GsFind(v,"/D/F06.TXT",&e),
+	  GsFind(v,"/D/F05.TXT",&e),v->seq));
+    gw_o+=StrLen(StrPrint(gw_o,"BATCH %d\n",GsEnd(v)));
+    GwReport("B",v);
     GsClose(v);
   }
 
