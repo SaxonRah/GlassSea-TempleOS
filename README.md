@@ -101,10 +101,11 @@ the configuration questions the way TempleOS's own VM installer does.
 
 ### Using a GlassSea drive
 
-    #include "C:/GlassSea/GsLoad";
-    CGsVol *v=GsFmt("C:/Home/Vol.BIN.C",0x80000);   // once: 256 MB, in 512-byte blocks
-    GsClose(v);
-    GsMount("C:/Home/Vol.BIN.C");                   // becomes drive Q
+After the install, drive `Q:` is a 256 MB GlassSea volume. The library is
+loaded into the Adam task at every boot (one line added to
+`C:/Home/MakeHome.HC`), which creates `C:/GlassSea/Main.BIN.C` the first time
+and mounts it. Nothing needs loading by hand.
+
     Copy("C:/Home/*.HC.Z","Q:/");
     FileWrite("Q:/Notes.TXT","hello",5);
     GsSnap(GsVol('Q'),"first");
@@ -112,17 +113,29 @@ the configuration questions the way TempleOS's own VM installer does.
     GsDiff(GsVol('Q'),"first");                     // M Notes.TXT
     GsRollback(GsVol('Q'),"first");
     Type("Q:/Notes.TXT");                           // hello
-    GsUnmount('Q');
+    GsLog(GsVol('Q'));
+
+Copying many files? Put them in one batch, so each directory is written once
+at the end, not once per file:
+
+    GsBegin(GsVol('Q'));  CopyTree("C:/Demo","Q:/Demo");  GsEnd(GsVol('Q'));
+
+Nothing in a batch is on disk until `GsEnd` returns, and if it fails the
+volume is as it was at `GsBegin`.
+
+More volumes: `GsFmt("C:/Home/Vol.BIN.C",blocks)` then `GsClose`, then
+`GsMount("C:/Home/Vol.BIN.C")`; `GsUnmount('R')` takes one away.
 
 Things to know:
 
-- The volume file must be contiguous. On TempleOS's FAT32 drives that means a
+- A volume file must be contiguous. On TempleOS's FAT32 drives that means a
   name ending in `.C`.
 - TempleOS reserves letters Q, R and S for writable file-backed drives, so
   that is where GlassSea drives appear.
 - Files on a GlassSea drive are written whole. Opening one for block writes
   (`FOpen` with `"w"`) is refused; block reads work.
-- The drive is not mounted automatically at boot yet.
+- After editing the library, `Adam("#include \"C:/GlassSea/GsLoad\"");` loads
+  the new code without a reboot. Mounted drives are handed over to it.
 
 ### Testing
 
@@ -131,7 +144,9 @@ implementation. With the VM running at a command prompt it runs three parts:
 the guest reads a host-made volume and must report the same hashes and files
 as the host; the guest formats and changes volumes on `C:`, which the host
 pulls out and checks; and, if the kernel patch is installed, the guest mounts
-a volume as drive Q and uses it through ordinary TempleOS commands.
+a volume as drive R and uses it through ordinary TempleOS commands. The tests
+load the repository's copy of the library into the Adam task first, so they
+always test the code you have checked out.
 
     python tests/guest_test.py
     python tests/guest_test.py --tree src      # also verify the whole TempleOS tree

@@ -1,8 +1,7 @@
 //Guest half of tests/guest_test.py. Results go to C:/Home/GsOut.TXT,
 //which the host reads back and compares with its own view of the volume.
-#include "T:/Sha256"
-#include "T:/GlassSea"
 #include "T:/RunId"
+Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
 
 U8 *gs_out,*gs_o;
 gs_out=MAlloc(0x100000);

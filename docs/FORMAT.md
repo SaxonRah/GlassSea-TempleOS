@@ -312,8 +312,10 @@ Stages 1 to 3 are done, with the volume living in a file on `C:`. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel
 and routes its cases through function pointers set by `GsDrv.HC`.
 
-One cost showed up in practice: every file write appends a new copy of each
-directory on the path to the root, so copying many files into one directory
-writes that directory's tree once per file. Copying TempleOS's `Adam` and
-`Kernel` trees (213 files) left 639 superseded directory objects behind. A
-way to group several writes into one head update would remove most of that.
+Every file write changes each directory on the path to the root. Written one
+at a time, that appends a fresh copy of each of them per write: copying
+TempleOS's `Adam` and `Kernel` trees (213 files) that way left 639 superseded
+directory objects behind. The HolyC library therefore groups changes into
+batches (`GsBegin`/`GsEnd`): changed directories are kept in memory and each is
+written once, followed by a single head update. This is purely a matter of
+when objects are written; the on-disk format is unchanged.
