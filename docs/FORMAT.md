@@ -1,0 +1,309 @@
+# GlassSea on-disk format, version 1 (draft)
+
+Status: draft for review. Nothing here is implemented yet. Open questions are
+collected in section 11.
+
+## 1. What GlassSea is
+
+GlassSea is an append-only file system for TempleOS in which every object is
+identified by the SHA-256 hash of its contents. Files and directories are never
+modified in place. A write appends new objects to the end of the volume and
+then moves one small pointer, the *head*, to the new root directory.
+
+That gives four properties:
+
+- **Snapshots are free.** A snapshot is one pointer to a root directory.
+- **Rollback is instant and total.** Point the head at an older root.
+- **Diffs are cheap.** Two directories with the same hash are identical, so a
+  diff skips whole unchanged subtrees.
+- **Corruption is detectable.** Everything read from disk can be checked
+  against the hash that led to it.
+
+It keeps what makes RedSea pleasant: 512-byte blocks, every file one contiguous
+run of blocks, whole-file reads and writes, and directory entries a programmer
+can read in a hex dump.
+
+### Not in version 1
+
+- Reclaiming space. The volume fills up and stays full until it is compacted
+  (section 9).
+- Partial file writes (`FOpen`/`FBlkWrite`). Files are written whole, which is
+  how nearly all TempleOS code already writes them.
+- Booting from GlassSea. Space is reserved for it (section 10).
+- Hard links, permissions, or anything else RedSea does not have.
+
+## 2. Conventions
+
+- A **block** is 512 bytes. All integers are little-endian. `I64` is a signed
+  64-bit integer, as in HolyC.
+- A **block address** is a block number counted from the start of the volume,
+  not from the start of the disk. A volume can therefore be copied byte for
+  byte from a file to a partition without changing anything inside it. (RedSea
+  uses absolute disk addresses and cannot be moved this way.)
+- A **hash** is 32 bytes of SHA-256.
+- Dates use TempleOS's `CDate` (8 bytes).
+- Reserved bytes are written as zero and ignored when read.
+
+## 3. Volume layout
+
+    block 0        boot block      written once at format time
+    block 1        head slot A     the only blocks that are ever rewritten
+    block 2        head slot B
+    blocks 3-15    reserved        (boot loader support, section 10)
+    block 16 ...   the log         objects, appended one after another
+    ... tail       free space
+
+## 4. Pointers
+
+Every reference from one thing to another is a 48-byte pointer:
+
+| Offset | Size | Field  | Meaning                                         |
+|-------:|-----:|--------|-------------------------------------------------|
+| 0      | 8    | `addr` | Block address of the object's header block      |
+| 8      | 8    | `size` | Payload size in bytes                           |
+| 16     | 32   | `hash` | Hash of the object (section 6)                  |
+
+A pointer with `addr` 0 is null. A pointer carries both the location and the
+hash, so following one never needs a lookup table: go to `addr`, read, verify
+against `hash`.
+
+## 5. Boot block and head slots
+
+### Boot block (block 0)
+
+| Offset | Size | Field       | Value                                        |
+|-------:|-----:|-------------|----------------------------------------------|
+| 0      | 3    | `jump`      | Reserved for boot code                       |
+| 3      | 1    | `signature` | `0x47` (`'G'`; RedSea uses `0x88` here)      |
+| 4      | 4    | reserved    |                                              |
+| 8      | 8    | `magic`     | `"GLASSSEA"`                                 |
+| 16     | 8    | `version`   | 1                                            |
+| 24     | 8    | `blocks`    | Size of the volume in blocks                 |
+| 32     | 8    | `log_start` | 16                                           |
+| 40     | 8    | `unique_id` | Random, set at format time                   |
+| 48     | 8    | `created`   | `CDate`                                      |
+| 56     | 454  | reserved    | Boot code may live here later                |
+| 510    | 2    | `sig2`      | `0xAA55`                                     |
+
+### Head slots (blocks 1 and 2)
+
+The head is the single piece of mutable state. There are two slots so that an
+update can never destroy the previous head: each update goes to the slot that
+does *not* hold the current head.
+
+| Offset | Size | Field    | Meaning                                           |
+|-------:|-----:|----------|---------------------------------------------------|
+| 0      | 8    | `magic`  | `"GSHEAD\0\0"`                                    |
+| 8      | 8    | `seq`    | Increases by one with every head update           |
+| 16     | 8    | `tail`   | First free block of the log                       |
+| 24     | 48   | `root`   | Pointer to the current root directory             |
+| 72     | 48   | `commit` | Pointer to the newest snapshot (null if none)     |
+| 120    | 8    | `policy` | Snapshot policy bits (section 7)                  |
+| 128    | 352  | reserved | Boot fallback table lives here later (section 10) |
+| 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
+
+**Mounting:** read both slots, discard any whose `check` is wrong, and use the
+one with the larger `seq`. If neither is valid the volume is not mountable
+(a scan of the log can rebuild a head; see section 9).
+
+## 6. Objects
+
+The log is a sequence of objects. Each object is one **header block** followed
+by its **payload**, padded with zeros to a whole number of blocks. The next
+object starts immediately after.
+
+### Header block
+
+| Offset | Size | Field       | Meaning                                         |
+|-------:|-----:|-------------|-------------------------------------------------|
+| 0      | 8    | `magic`     | `"GSOBJECT"`                                    |
+| 8      | 8    | `type`      | 1 = blob, 2 = tree, 3 = commit                  |
+| 16     | 8    | `size`      | Payload size in bytes                           |
+| 24     | 8    | `seq`       | The head `seq` this object was written under    |
+| 32     | 32   | `hash`      | Hash of the object                              |
+| 64     | 32   | `hdr_check` | SHA-256 of bytes 0 to 63 of this block          |
+| 96     | 416  | reserved    |                                                 |
+
+The payload starts at block `addr + 1` and is contiguous. A file's data can be
+handed to a loader as "N blocks starting here", exactly as with RedSea.
+
+Headers make the log self-describing. Starting at block 16, a tool can walk
+from object to object using `size` alone, which is what makes checking,
+recovery and compaction possible without trusting any directory.
+
+### Blob (type 1)
+
+A blob is the bytes of one file, exactly as TempleOS handed them to the file
+system. For a `.Z` file that means the compressed bytes: compression stays
+above the file system, where it is today.
+
+Hash: SHA-256 of the payload.
+
+### Tree (type 2)
+
+A tree is one directory. The payload is an array of 128-byte entries, sorted by
+name in plain byte order, with no gaps and no terminator (`size / 128` is the
+entry count). There are no `.` and `..` entries; the driver synthesises them.
+
+| Offset | Size | Field      | Meaning                                         |
+|-------:|-----:|------------|-------------------------------------------------|
+| 0      | 2    | `attr`     | RedSea attribute bits (`RS_ATTR_DIR` and so on) |
+| 2      | 38   | `name`     | Zero-terminated, at most 37 characters          |
+| 40     | 8    | `addr`     | Block address of the child's header             |
+| 48     | 8    | `size`     | Child's payload size in bytes                   |
+| 56     | 8    | `datetime` | `CDate`                                         |
+| 64     | 32   | `hash`     | Hash of the child                               |
+| 96     | 32   | reserved   |                                                 |
+
+The first 64 bytes are laid out exactly like RedSea's on-disk directory entry,
+with `addr` where RedSea has `clus`. The driver can copy them straight into a
+`CDirEntry`.
+
+Hash: SHA-256 of the payload **with every entry's `addr` field set to zero**.
+
+This rule matters. A hash must say what an object *contains*, not where it
+happens to be stored. With addresses left out, the same directory contents
+always produce the same hash, on any volume, before and after compaction. That
+is what lets a diff trust "same hash, same subtree".
+
+An empty directory is a tree with `size` 0.
+
+### Commit (type 3)
+
+A commit is a named snapshot. The payload is one block:
+
+| Offset | Size | Field      | Meaning                                         |
+|-------:|-----:|------------|-------------------------------------------------|
+| 0      | 48   | `root`     | Pointer to the root tree being snapshotted      |
+| 48     | 48   | `parent`   | Pointer to the previous commit (null for first) |
+| 96     | 8    | `datetime` | `CDate`                                         |
+| 104    | 8    | `flags`    | Bit 0: made automatically                       |
+| 112    | 144  | `name`     | Zero-terminated label, free text                |
+| 256    | 256  | reserved   | Boot information lives here later               |
+
+Hash: SHA-256 of the payload with both `addr` fields set to zero.
+
+Commits form a chain through `parent`, newest first, starting from the head's
+`commit` pointer.
+
+## 7. Operations
+
+**Read a file.** Start at the head's `root`. For each path component, read the
+tree, find the entry, follow it. Read the blob's payload. Verify hashes on the
+way (the driver may make verification optional for speed; the checker never
+does).
+
+**Write a file.**
+
+1. Append the blob.
+2. For each directory from the file's parent up to the root, append a new tree
+   that is the old one with the changed entry replaced.
+3. Write a new head (`root` = new root tree, `tail` advanced, `seq` + 1) to the
+   slot not currently in use.
+
+If the new bytes hash to the same value as the entry being replaced, nothing is
+written at all.
+
+Delete, rename and make-directory are the same procedure with a different edit
+to the tree.
+
+**Snapshot.** Append a commit whose `root` is the head's current `root` and
+whose `parent` is the head's current `commit`; write a new head pointing at it.
+
+**Snapshot policy.** The head's `policy` field says when snapshots are made
+without being asked for:
+
+| Bit | Meaning when set                                              |
+|----:|---------------------------------------------------------------|
+| 0   | Snapshot after every write (every single change is undoable)  |
+| 1   | Snapshot after each successful boot (once booting is supported) |
+
+With no bits set, snapshots happen only on request. The policy is chosen when
+the volume is formatted and can be changed at any time, because it lives in the
+head, which is rewritten on every write anyway. Changing it never invalidates
+anything: both policies produce the same objects, only more or fewer commits.
+Commits made by policy have `flags` bit 0 set, so listings can hide them and
+compaction can thin them out (for example, keep every automatic commit from
+the last day and one per day before that).
+
+With bit 0 set, a file write appends the blob, the trees and a commit, then
+writes the head once, pointing at all of it.
+
+**Roll back.** Take a snapshot of the current state first (so the rollback can
+itself be undone), then write a new head whose `root` is the chosen commit's
+`root`. No data is touched.
+
+**Diff two roots.** Walk both trees in name order. Entries with equal hashes
+are identical and are skipped without being opened, directories included.
+
+## 8. Crash safety
+
+The rule is: objects first, head last. A head is written only after everything
+it points to is on disk.
+
+- A crash before the head write leaves the old head valid. The half-written
+  objects sit beyond `tail` and are overwritten by the next write.
+- A crash during the head write damages only the slot being written. Its
+  `check` fails, and mount uses the other slot, which is the previous head.
+
+There is no state in which the volume is unreadable because of an interrupted
+write.
+
+## 9. Space, checking and compaction
+
+Nothing is ever freed in place. Each file write costs the blob plus one new
+tree per directory level, so a volume fills faster than its visible contents
+suggest. Version 1 reports "volume full" when `tail` reaches `blocks`.
+
+**Checking** walks the log from block 16 by headers, verifies every header and
+payload hash, then walks from the head and from every commit to confirm that
+each pointer lands on an object with the right hash.
+
+**Compaction** (later) creates a fresh volume and copies into it only the
+objects reachable from the head and the commits being kept. Because hashes do
+not depend on addresses, every hash survives the copy unchanged.
+
+**Recovery** (later): if both head slots are lost, scan the log for the commit
+or root tree with the highest `seq` and rebuild a head from it.
+
+## 10. Reserved for booting
+
+TempleOS's boot loader does not understand file systems; the kernel's block
+address is patched into the loader when it is installed. GlassSea keeps that
+approach possible:
+
+- a blob's payload is contiguous and block-aligned, so "load N blocks from
+  address A" can load a kernel;
+- the head slot has room for a small table of recent (commit, kernel address,
+  kernel size, status) rows, so a loader can try the newest kernel and fall
+  back to the previous one if the last boot did not complete.
+
+The exact table is deliberately left undefined until the boot work starts.
+
+## 11. Open questions
+
+1. ~~Hash function.~~ Decided: SHA-256, full 32-byte hashes.
+2. ~~When snapshots happen.~~ Decided: configurable, see "Snapshot policy" in
+   section 7.
+3. **Name length.** Kept at RedSea's 37 characters so `CDirEntry` works
+   unchanged. The reserved bytes in each entry leave room to extend it.
+4. **Default volume size** for the first stage, when GlassSea lives in a file
+   on `C:`. Suggested: 256 MB.
+
+## 12. Build order
+
+1. **Host tool first.** A Python `glasssea.py` that can format a volume, add
+   files, list, read, snapshot, roll back, diff and check. It is the executable
+   version of this document and the referee for everything after it.
+2. **Read-only HolyC driver.** Mount a volume made by the host tool and read
+   from it inside TempleOS (`Dir`, `Type`, `#include`).
+3. **Writes, snapshots, rollback and diff in HolyC.** Every volume TempleOS
+   writes must pass the host tool's check.
+4. **A real partition.**
+5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
+
+Stage 2 needs a new `FSt_GLASSSEA` type and a case added at each place the
+kernel switches on file system type (about two dozen sites under
+`Kernel/BlkDev`), which means recompiling the kernel. How a writable
+file-backed drive behaves on a FAT32 host disk still has to be confirmed in
+practice.

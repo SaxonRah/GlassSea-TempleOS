@@ -7,7 +7,8 @@ whole system back is just pointing at an older root. The name is the
 counterpart to TempleOS's own RedSea file system: the "sea of glass, like
 crystal" of Revelation 4:6, a sea that never moves.
 
-Status: tooling only. The file system itself is not written yet.
+Status: the VM tooling works and the on-disk format is drafted in
+[docs/FORMAT.md](docs/FORMAT.md). The file system itself is not written yet.
 
 ## Running TempleOS in a VM
 
