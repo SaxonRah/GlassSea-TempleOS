@@ -19,7 +19,7 @@ the repository's copy of the library first, so it tests your checkout.
 
 | Part | What it checks |
 | --- | --- |
-| read | The guest reads a volume made on the host and must report the same hashes and files |
+| read | The guest reads a volume made on the host and must report the same hashes and files; `GsCheck` on that volume and on three copies damaged in different ways must count what `glasssea.py check` counts |
 | write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check` |
 | drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on; reads snapshots through `/.snap` and is refused writes there; `GsDiffFile`; `GsHist` against `glasssea.py hist`; that `GsBrowse` runs |
 | partition | The guest uses a GlassSea partition, and the host checks the partition itself |
@@ -38,7 +38,8 @@ installed from the disc that is `--scratch D --part C`.
 (`test`), drives the setup page, installs, and boots the result. Then, on
 the installed system:
 
-1. It is running from GlassSea and the volume passes `check`.
+1. It is running from GlassSea and the volume passes `check`, on the host
+   and with `GsCheck` inside TempleOS.
 2. The guest tests.
 3. **Start-up fall-back.** A start-up file is overwritten with one that does
    not compile. The next boot must not finish; the one after must come up in

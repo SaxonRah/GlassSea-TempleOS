@@ -1318,6 +1318,174 @@ public I64 GsLive(CGsVol *v)
   return v->tail-v->start;
 }
 
+//**************** Checking a volume ****************
+
+#define GS_CK_SEEN	0x80	//In the map: a pointer has led here
+#define GS_CK_SHOWN	20	//Problems printed before only counting them
+
+I64 gs_ck_errs,		//Problems found by the last GsCheck()
+    gs_ck_seen,		//Objects that something points to
+    gs_ck_cnt[4];	//[0] objects, then per type: files, directories, snapshots
+
+U0 GsCkErr(U8 *msg)
+{//Report a problem. msg is freed.
+  if (gs_ck_errs<GS_CK_SHOWN)
+    "$$RED$$ERROR:$$FG$$ %s\n",msg;
+  else if (gs_ck_errs==GS_CK_SHOWN)
+    "(more problems, not listed)\n";
+  gs_ck_errs++;
+  Free(msg);
+}
+
+Bool GsCkPtr(CGsVol *v,U8 *map,CGsPtr *p,I64 type,U8 *what,Bool *_first)
+{//Does p lead to an object of this type with the size and hash p says?
+//*_first: nothing led here before.
+  CGsHdr *hdr;
+  Bool res=FALSE;
+  *_first=FALSE;
+  if (!(0<p->addr<v->blocks)) {
+    GsCkErr(MStrPrint("%s: pointer to block %d, which is outside the volume",
+	  what,p->addr));
+    return FALSE;
+  }
+  if (map[p->addr]&GS_CK_SEEN)
+    return TRUE;
+  *_first=TRUE;
+  gs_ck_seen++;
+  if (map[p->addr]==type) {
+    hdr=MAlloc(512);
+    GsBlkRead(v,hdr,p->addr,1);
+    res=hdr->size==p->size && !MemCmp(hdr->hash,p->hash,32);
+    Free(hdr);
+  }
+  map[p->addr]|=GS_CK_SEEN;
+  if (!res)
+    GsCkErr(MStrPrint("%s: pointer to block %d does not match an object",
+	  what,p->addr));
+  return res;
+}
+
+U0 GsCkTree(CGsVol *v,U8 *map,CGsPtr *p,U8 *what)
+{//Follow every pointer below a directory. what is its path, for messages.
+  CGsEntry *e;
+  CGsPtr q;
+  U8 *sub;
+  I64 i,n=p->size/128,blks=(p->size+511)>>9;
+  Bool first,sorted=TRUE;
+  if (!GsCkPtr(v,map,p,GS_TREE,what,&first) || !first || !n)
+    return;
+  e=MAlloc(blks<<9);
+  GsBlkRead(v,e,p->addr+1,blks);
+  for (i=1;i<n;i++)
+    if (StrCmp(e[i-1].name,e[i].name)>=0)
+      sorted=FALSE;
+  if (!sorted)
+    GsCkErr(MStrPrint("%s: entries are not sorted and unique",what));
+  for (i=0;i<n;i++) {
+    GsEntryPtr(&e[i],&q);
+    if (e[i].attr&RS_ATTR_DIR) {
+      sub=MStrPrint("%s%s/",what,e[i].name);
+      GsCkTree(v,map,&q,sub);
+    } else {
+      sub=MStrPrint("%s%s",what,e[i].name);
+      GsCkPtr(v,map,&q,GS_BLOB,sub,&first);
+    }
+    Free(sub);
+  }
+  Free(e);
+}
+
+public I64 GsCheck(CGsVol *v)
+{//Verify a whole volume, as "glasssea.py check" does on the host. First
+//walk the log from object to object and check every header and every
+//content hash. Then follow every pointer from the current files and from
+//every snapshot, and check that it lands on the object it describes.
+//Returns the number of problems; 0 means the volume is healthy.
+  CGsHdr *hdr=MAlloc(512);
+  CGsCommit *c=MAlloc(512);
+  CGsPtr root,p;
+  U8 *map,*buf,sum[32];
+  I64 addr,tail,wrap,blks,done=0,used=0;
+  Bool stop=FALSE,first;
+  GsSync(v);
+  map=CAlloc(v->blocks);
+  MemCpy(&root,&v->root,sizeof(CGsPtr));	//The volume as it is now; what is
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));	//written while this runs is not checked
+  addr=v->start;
+  tail=v->tail;
+  wrap=v->wrap;
+  gs_ck_errs=0;
+  gs_ck_seen=0;
+  MemSet(gs_ck_cnt,0,4*sizeof(I64));
+  "Checking %d KB ",GsLive(v)>>1;
+  while (addr!=tail && !stop) {
+    if (wrap && addr==wrap)	//The log may go round the end once
+      addr=16;
+    else if (addr>=v->blocks || gs_ck_cnt[0]>v->blocks) {
+      GsCkErr(StrNew("the log does not lead from its start to its end"));
+      stop=TRUE;
+    } else {
+      GsBlkRead(v,hdr,addr,1);
+      Sha256(hdr,64,sum);
+      if (MemCmp(hdr->magic,"GSOBJECT",8) || MemCmp(sum,hdr->hdr_check,32)) {
+	GsCkErr(MStrPrint("block %d: not a valid object header",addr));
+	stop=TRUE;
+      } else {
+	blks=(hdr->size+511)>>9;
+	if (!(GS_BLOB<=hdr->type<=GS_COMMIT) ||
+	      hdr->type==GS_TREE && hdr->size&127 ||
+	      hdr->type==GS_COMMIT && hdr->size!=512)
+	  GsCkErr(MStrPrint("block %d: bad type or size",addr));
+	else if (addr+1+blks>v->blocks)
+	  GsCkErr(MStrPrint("block %d: contents do not match their hash",addr));
+	else {
+	  buf=MAlloc((blks<<9)+1);
+	  if (blks)
+	    GsBlkRead(v,buf,addr+1,blks);
+	  GsHash(hdr->type,buf,hdr->size,sum);
+	  Free(buf);
+	  if (MemCmp(sum,hdr->hash,32))
+	    GsCkErr(MStrPrint("block %d: contents do not match their hash",addr));
+	}
+	gs_ck_cnt[0]++;
+	if (GS_BLOB<=hdr->type<=GS_COMMIT) {
+	  map[addr]=hdr->type;
+	  gs_ck_cnt[hdr->type]++;
+	}
+	addr+=1+blks;
+	used+=1+blks;
+	if (used>>13>done) {//A dot for every 4 MB
+	  done=used>>13;
+	  '.';
+	}
+      }
+    }
+  }
+  '\n';
+  GsCkTree(v,map,&root,"/");
+  stop=FALSE;
+  while (p.addr && !stop) {//The snapshots, newest first
+    if (!GsCkPtr(v,map,&p,GS_COMMIT,"snapshot",&first) || !first)
+      stop=TRUE;
+    else {
+      GsBlkRead(v,c,p.addr+1,1);
+      GsCkTree(v,map,&c->root,"snapshot root /");
+      MemCpy(&p,&c->parent,sizeof(CGsPtr));	//Address 0: older history was dropped
+    }
+  }
+  "%d objects (%d files, %d directories, %d snapshots), %d unreachable\n",
+	gs_ck_cnt[0],gs_ck_cnt[GS_BLOB],gs_ck_cnt[GS_TREE],gs_ck_cnt[GS_COMMIT],
+	gs_ck_cnt[0]-gs_ck_seen;
+  if (gs_ck_errs)
+    "$$RED$$%d problem(s) found$$FG$$\n",gs_ck_errs;
+  else
+    "The volume is healthy.\n";
+  Free(map);
+  Free(hdr);
+  Free(c);
+  return gs_ck_errs;
+}
+
 public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
 	CGsPtr *blobs=NULL,I64 blob_cnt=0)
 {//Reclaim space. keep=N forgets all but the newest N snapshots (-1 keeps
