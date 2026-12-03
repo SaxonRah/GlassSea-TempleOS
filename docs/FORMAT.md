@@ -2,8 +2,8 @@
 
 Status: draft. `glasssea.py` in the repository root implements this document
 and `tests/` exercises it; where the two disagree, that is a bug in one of
-them. `GlassSea/GlassSea.HC` implements it inside TempleOS as a library; it is
-not yet a mountable drive. Decisions taken so far are recorded
+them. `GlassSea/GlassSea.HC` implements it inside TempleOS, and `GlassSea/GsDrv.HC`
+mounts a volume as a drive letter. Decisions taken so far are recorded
 in section 11.
 
 ## 1. What GlassSea is
@@ -308,8 +308,12 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-Stage 2 needs a new `FSt_GLASSSEA` type and a case added at each place the
-kernel switches on file system type (about two dozen sites under
-`Kernel/BlkDev`), which means recompiling the kernel. How a writable
-file-backed drive behaves on a FAT32 host disk still has to be confirmed in
-practice.
+Stages 1 to 3 are done, with the volume living in a file on `C:`. The drive
+letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel
+and routes its cases through function pointers set by `GsDrv.HC`.
+
+One cost showed up in practice: every file write appends a new copy of each
+directory on the path to the root, so copying many files into one directory
+writes that directory's tree once per file. Copying TempleOS's `Adam` and
+`Kernel` trees (213 files) left 639 superseded directory objects behind. A
+way to group several writes into one head update would remove most of that.

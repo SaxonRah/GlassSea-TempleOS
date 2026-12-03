@@ -63,6 +63,7 @@ class CGsVol
   CGsPtr root,commit;
   Bool	verify;	//Check every hash on read
   Bool	writable;
+  CDrv	*dv;	//Set while mounted as a drive: see GsDrv.HC
 };
 
 #define GS_POLICY_EVERY_WRITE	1
@@ -199,6 +200,25 @@ public U8 *GsLoad(CGsVol *v,CGsPtr *p,I64 type)
   }
   Free(hdr);
   return buf;
+}
+
+public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
+{//Load an object knowing only its address, trusting its own header.
+  CGsHdr *hdr=MAlloc(512);
+  CGsPtr p;
+  U8 sum[32],*res=NULL;
+  FBlkRead(v->f,hdr,addr,1);
+  Sha256(hdr,64,sum);
+  if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32)) {
+    p.addr=addr;
+    p.size=hdr->size;
+    MemCpy(p.hash,hdr->hash,32);
+    if (_size)
+      *_size=p.size;
+    res=GsLoad(v,&p,type);
+  }
+  Free(hdr);
+  return res;
 }
 
 public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
@@ -383,6 +403,8 @@ U0 GsHeadWrite(CGsVol *v)
   v->slot=3-v->slot;
   FBlkWrite(v->f,h,v->slot,1);
   v->seq++;
+  if (v->dv)
+    v->dv->root_clus=v->root.addr;
   Free(h);
 }
 
@@ -535,33 +557,40 @@ Bool GsChange(CGsVol *v,U8 *path,CGsEntry *leaf)
   return FALSE;
 }
 
-public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
-{//Write a whole file. Files named *.Z are compressed, as TempleOS does.
+public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt=0)
+{//Store bytes exactly as given under path.
   CGsEntry e,old;
   CGsPtr p;
-  CArcCompress *arc=NULL;
   I64 old_tail=v->tail;
   Bool res=FALSE;
   MemSet(&e,0,sizeof(CGsEntry));
-  e.attr=RS_ATTR_CONTIGUOUS;
-  if (IsDotZ(path)) {
-    arc=CompressBuf(buf,size);
-    buf=arc;
-    size=arc->compressed_size;
-    e.attr|=RS_ATTR_COMPRESSED;
-  }
+  e.attr=(attr&~RS_ATTR_DIR)|RS_ATTR_CONTIGUOUS;
   Sha256(buf,size,e.hash);
   if (GsFind(v,path,&old) && *old.name && !(old.attr&RS_ATTR_DIR) &&
 	old.size==size && !MemCmp(old.hash,e.hash,32))
-    res=TRUE;	//Same contents already there: nothing to do.
-  else if (GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
+    return TRUE;	//Same contents already there: nothing to do.
+  if (GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
     e.addr=p.addr;
     e.size=size;
-    e.datetime=Now;
+    if (cdt)
+      e.datetime=cdt;
+    else
+      e.datetime=Now;
     res=GsChange(v,path,&e);
     if (!res)
       v->tail=old_tail;
   }
+  return res;
+}
+
+public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
+{//Write a whole file. Files named *.Z are compressed, as TempleOS does.
+  CArcCompress *arc;
+  Bool res;
+  if (!IsDotZ(path))
+    return GsBlobWrite(v,path,buf,size);
+  arc=CompressBuf(buf,size);
+  res=GsBlobWrite(v,path,arc,arc->compressed_size,RS_ATTR_COMPRESSED);
   Free(arc);
   return res;
 }

@@ -9,6 +9,9 @@ Part 1 (read): the guest reads a volume made on the host; every hash, file and
 directory it reports must match the host's view.
 Part 2 (write): the guest formats and changes volumes on C:; the host pulls
 them out, runs `glasssea.py check` on each, and compares their contents.
+Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
+drive Q and uses it through ordinary TempleOS commands. Skipped on a stock
+kernel.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
                  source) into the part 1 volume
@@ -166,6 +169,37 @@ def part_write(args, run_id, work):
         print(f"write: three guest-written volumes pass check and match expectations ({secs:.0f}s)")
 
 
+def part_drive(args, run_id, work):
+    got, secs = run_guest("GsDTest", "GsDOut.TXT", run_id, work, args.timeout)
+    lines = got.split("\n")
+    if "NOPATCH" in lines:
+        print("drive: skipped, this kernel does not have the GlassSea patch (see README)")
+        return
+    fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
+    before = len(FAILS)
+    big = bytes((i * 13) & 0xFF for i in range(70000))
+    para = b"GlassSea is a sea of glass. " * 200
+    d = pull("GsD.BIN.C", work)
+    healthy("volume used as a drive", d)
+    expect("mounted as Q", fact.get("MOUNT"), "Q")
+    expect("files at the snapshot", names(d, "drive"),
+           ["Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Sub/Deep/", "Tree/Sub/Deep/Big.BIN", "Tree/Sub/Note.TXT",
+            "Tree/Text.TXT", "Z.TXT.Z"])
+    expect("files at head", names(d), ["Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Text.TXT", "Z.TXT.Z"])
+    expect("CopyTree: Big.BIN", cat(d, "Tree/Sub/Deep/Big.BIN", "drive") == big, True)
+    expect("CopyTree: Note.TXT", cat(d, "Tree/Sub/Note.TXT", "drive"), b"plain text file")
+    expect("FileWrite of a .Z file", cat(d, "Z.TXT.Z") == para, True)
+    expect("FileRead of a .Z file", fact.get("ZREAD"), f"{len(para)} {hashlib.sha256(para).hexdigest()}")
+    expect("FileFind", fact.get("FIND"), "1 0")
+    expect("running a HolyC file from the drive", fact.get("EXE"), "33")
+    expect("FilesFind after deleting", fact.get("COUNT"), "3")
+    expect("block reads work, block writes are refused", fact.get("CFILE"), "1 0")
+    back = tool("redsea.py", "cat", "vm", "Home/GsBack.HC", check=False)
+    expect("Copy from the drive back to C:", back.stdout, b"I64 gs_d_probe=11*3;\n")
+    if len(FAILS) == before:
+        print(f"drive: a mounted volume works with CopyTree, Copy, Del, FileRead, FileWrite and ExeFile ({secs:.0f}s)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree")
@@ -195,9 +229,16 @@ def main():
         tool("glasssea.py", "put", vol, args.tree, "Tree")
     tool("glasssea.py", "snap", vol, "second")
 
-    for n in ("Sha256.HC", "GlassSea.HC"):
+    tree = os.path.join(disc, "Tree")                     # copied onto the GlassSea drive by part 3
+    os.makedirs(os.path.join(tree, "Sub", "Deep"))
+    for rel, data in {"Hello.HC": b"I64 gs_d_probe=11*3;\n", "Text.TXT": b"GlassSea is a sea of glass. " * 20,
+                      "Sub/Note.TXT": b"plain text file",
+                      "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
+        with open(os.path.join(tree, *rel.split("/")), "wb") as f:
+            f.write(data)
+    for n in ("Sha256.HC", "GlassSea.HC", "GsDrv.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
-    for n in ("GsTest.HC", "GsWTest.HC"):
+    for n in ("GsTest.HC", "GsWTest.HC", "GsDTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
         f.write(f"#define GS_RUN_ID {run_id}\n")
@@ -207,6 +248,7 @@ def main():
 
     part_read(args, run_id, work, vol, files)
     part_write(args, run_id, work)
+    part_drive(args, run_id, work)
     if FAILS:
         print(f"FAIL ({len(FAILS)} problem(s)); files kept in {work}")
         sys.exit(1)
