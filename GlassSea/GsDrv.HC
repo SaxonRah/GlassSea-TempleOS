@@ -384,10 +384,34 @@ public U0 GsBootOk()
   CDrv *dv=Let2Drv(':',FALSE);
   CGsVol *v;
   CGsBootRec *rec;
-  U8 *txt;
+  CGsKernTbl *t;
+  U8 *txt,*buf;
+  I64 size;
   Bool had;
-  if (!dv || dv->fs_type!=FSt_GLASSSEA || !(v=GsDrvVol(dv)) || !v->pdv)
-    return;
+  if (!dv || dv->fs_type!=FSt_GLASSSEA || !(v=GsDrvVol(dv)) || !v->pdv ||
+	gs_boot_fallback==3)	//Once per boot: loading this file again later
+    return;			//says nothing about whether the system boots
+  t=CAlloc(512);
+  if (GsKernTblRead(v,t) && t->state==2 && t->good_cnt) {
+//The boot code loaded the last good kernel because the one installed
+//since never finished a boot. Put the good one back as the kernel file.
+    if (buf=GsLoadAt(v,t->good_blk-v->base-1,GS_BLOB,&size)) {
+      GsSnap(v,"failed kernel");
+      GsBlobWrite(v,"/" KERNEL_BIN_C,buf,size);
+      Free(buf);
+      txt="GlassSea: the kernel installed last did not start.\n\n"
+	    "TempleOS was started with the previous kernel instead, and that\n"
+	    "kernel has been put back as /Kernel.BIN.C.  The one that failed\n"
+	    "is kept in the snapshot \"failed kernel\".\n";
+      FileWrite("::/Tmp/GsKernel.TXT",txt,StrLen(txt));
+      User("Type(\"::/Tmp/GsKernel.TXT\");\n");
+    }
+  }
+  Free(t);
+  if (GsBootable(v)) {//This kernel got all the way here: it is the good one.
+    GsBootCodeIns(v);
+    GsKernGood(v);
+  }
   if (gs_fb_done) {
     txt=MAlloc(0x10000);
     StrPrint(txt,"GlassSea: the last boot from this drive did not finish.\n\n"
@@ -419,31 +443,29 @@ public U0 GsBootOk()
   Sha256(rec,480,rec->check);
   GsBlkWrite(v,rec,3,1);
   Free(rec);
+  gs_boot_fallback=3;
 }
 
-Bool GsBootPatch(CGsVol *v)
-{//If this volume's first block holds TempleOS boot code, point it at the
-//kernel file where it is now. Needed after anything moves that file.
-  CGsEntry e;
-  U8 *blk,*code;
-  U16 *cnt;
-  I64 *lba;
-  Bool res=FALSE;
-  if (!v->pdv || !GsFind(v,"/" KERNEL_BIN_C,&e) || (e.attr&RS_ATTR_DIR))
+public Bool GsKernelIns(U8 drv_let)
+{//Rebuild and install the kernel on a GlassSea boot partition. Use this
+//where you would use BootHDIns(): it does the same and then puts the
+//GlassSea boot code back, so that if the new kernel does not start, the
+//next boot goes back to the one running now.
+  CGsVol *v=GsVol(drv_let);
+  CGsKernTbl *t;
+  if (!v || !v->pdv) {
+    "GlassSea: %C is not a GlassSea partition\n",drv_let;
     return FALSE;
-  blk=MAlloc(512);
-  GsBlkRead(v,blk,0,1);
-  if (blk[0]==OC_JMP_REL8 && blk[1]==offset(CFAT32Boot.code)-2) {
-    code=blk+offset(CFAT32Boot.code);
-    cnt=code+(BHD_BLK_CNT-BHD_CODE);
-    lba=code+(BHD_DAP_BLK-BHD_CODE);
-    *cnt=(e.size+511)>>9;
-    *lba=v->base+e.addr+1;
-    GsBlkWrite(v,blk,0,1);
-    res=TRUE;
   }
-  Free(blk);
-  return res;
+  BootHDIns(drv_let);
+  if (!GsBootCodeIns(v))
+    return FALSE;
+  t=CAlloc(512);
+  GsKernTblRead(v,t);	//Keep the good kernel it names, if any
+  t->state=0;
+  GsKernTblWrite(v,t);
+  Free(t);
+  return TRUE;
 }
 
 public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
@@ -453,13 +475,18 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
 //new place.
   CGsVol *v=GsVol(drv_let);
   CGsBootRec *rec;
-  CGsPtr x[2];
+  CGsKernTbl *t;
+  CGsPtr x[2],kern;
   I64 before;
-  Bool unlock,had=FALSE,res;
+  Bool unlock,had=FALSE,had_kern=FALSE,res;
   if (!v) {
     "GlassSea: %C is not a mounted GlassSea drive\n",drv_let;
     return FALSE;
   }
+  t=CAlloc(512);
+  MemSet(&kern,0,sizeof(CGsPtr));
+  if (v->pdv && GsKernTblRead(v,t) && t->good_cnt)	//The last good kernel may be
+    had_kern=GsPtrAt(v,t->good_blk-v->base-1,GS_BLOB,&kern);	//in no directory any more
   unlock=DrvLock(v->dv);
   before=GsLive(v);
   rec=CAlloc(512);
@@ -468,7 +495,7 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
     MemCpy(&x[0],&rec->good_root,sizeof(CGsPtr));
     MemCpy(&x[1],&rec->try_root,sizeof(CGsPtr));
   }
-  if (res=GsCompact(v,keep,x,2)) {
+  if (res=GsCompact(v,keep,x,2,&kern,1)) {
     if (had) {//After the head: until this is written the record points at
 	//the old copies, which stay intact until the log comes round again.
       MemCpy(&rec->good_root,&x[0],sizeof(CGsPtr));
@@ -476,10 +503,16 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
       Sha256(rec,480,rec->check);
       GsBlkWrite(v,rec,3,1);
     }
-    GsBootPatch(v);
+    if (had_kern) {
+      t->good_blk=v->base+kern.addr+1;
+      GsKernTblWrite(v,t);
+    }
+    if (v->pdv && GsBootable(v))
+      GsBootCodeIns(v);	//The kernel file has moved
     "%C: %d KB in the log before, %d KB after\n",drv_let,before>>1,GsLive(v)>>1;
   }
   Free(rec);
+  Free(t);
   if (unlock)
     DrvUnlock(v->dv);
   return res;

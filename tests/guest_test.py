@@ -306,7 +306,7 @@ def main():
                       "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
         with open(os.path.join(tree, *rel.split("/")), "wb") as f:
             f.write(data)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsDrv.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

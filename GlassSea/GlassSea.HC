@@ -280,23 +280,34 @@ public U8 *GsLoad(CGsVol *v,CGsPtr *p,I64 type)
   return buf;
 }
 
-public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
-{//Load an object knowing only its address, trusting its own header.
+public Bool GsPtrAt(CGsVol *v,I64 addr,I64 type,CGsPtr *p)
+{//Make a full pointer to the object at addr from its own header.
   CGsHdr *hdr=MAlloc(512);
-  CGsPtr p;
-  U8 sum[32],*res=NULL;
-  GsBlkRead(v,hdr,addr,1);
-  Sha256(hdr,64,sum);
-  if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32)) {
-    p.addr=addr;
-    p.size=hdr->size;
-    MemCpy(p.hash,hdr->hash,32);
-    if (_size)
-      *_size=p.size;
-    res=GsLoad(v,&p,type);
+  U8 sum[32];
+  Bool res=FALSE;
+  if (0<addr<v->blocks) {
+    GsBlkRead(v,hdr,addr,1);
+    Sha256(hdr,64,sum);
+    if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32) &&
+	  hdr->type==type) {
+      p->addr=addr;
+      p->size=hdr->size;
+      MemCpy(p->hash,hdr->hash,32);
+      res=TRUE;
+    }
   }
   Free(hdr);
   return res;
+}
+
+public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
+{//Load an object knowing only its address, trusting its own header.
+  CGsPtr p;
+  if (!GsPtrAt(v,addr,type,&p))
+    return NULL;
+  if (_size)
+    *_size=p.size;
+  return GsLoad(v,&p,type);
 }
 
 CGsDirty *GsDirtyById(CGsVol *v,I64 id)

@@ -3,5 +3,6 @@
 #include "T:/Sha256"
 #include "T:/GlassSea"
 #ifdef FSt_GLASSSEA
+#include "T:/GsBootHD"
 #include "T:/GsDrv"
 #endif

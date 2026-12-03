@@ -372,7 +372,40 @@ ability to fall back once.
 
 The kernel that makes this decision is itself loaded from the address in the
 boot block, so the record cannot protect against a kernel that does not
-start. Doing that would need the same decision in the boot block's own code.
+start. That is the job of the kernel table.
+
+### Kernel table (block 4)
+
+Read and written by the boot block's own code, in 16-bit real mode, before
+any kernel is loaded. It has no checksum: that code cannot compute one.
+
+| Offset | Size | Field      | Meaning                                          |
+|-------:|-----:|------------|--------------------------------------------------|
+| 0      | 4    | `magic`    | `"GSKT"` (the boot code checks the first two bytes) |
+| 4      | 2    | `state`    | 0 = the last boot finished; 1 = a boot has started with the current kernel; 2 = this boot is using the last good kernel |
+| 6      | 2    | reserved   |                                                  |
+| 8      | 8    | `good_blk` | Disk block where the last kernel that booted starts |
+| 16     | 8    | `good_cnt` | Its length in blocks; 0 = none known             |
+
+`good_blk` is an absolute disk address, like the kernel address patched into
+the boot code, because that is all 16-bit code can use. The kernel it names
+is a blob's payload; the blob may no longer be in any directory, so
+compaction treats it as one more thing to keep.
+
+The protocol:
+
+1. **Boot code.** Read the table. If `magic` matches, `state` is not 0 and
+   `good_cnt` is not 0, the kernel tried last never reported success: set
+   `state` to 2 and load `good_cnt` blocks from `good_blk`. Otherwise set
+   `state` to 1 and load the current kernel, whose address is patched into
+   the boot code itself. In both cases write the table back first.
+2. **Driver, when start-up has finished.** If `state` is 2, write the good
+   kernel's bytes back as the kernel file, keeping the failed state as a
+   snapshot. Then point the boot code at the kernel file, set `good_blk` and
+   `good_cnt` to it, and set `state` to 0.
+
+The verified hash of the good kernel is checked in step 2, when the driver
+reads it back, not in step 1.
 
 ## 11. Decisions
 
@@ -398,8 +431,7 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-All five stages are done, with one limit on the last (the fall-back cannot
-protect against a kernel that does not start): a volume can live in a file on `C:` or fill a disk
+All five stages are done: a volume can live in a file on `C:` or fill a disk
 partition, and moving between the two is a block-for-block copy that leaves
 every hash unchanged. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel

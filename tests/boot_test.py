@@ -12,6 +12,9 @@ Needs TempleOS booted from the GlassSea partition (python vm.py boot --drive D).
      snapshot, and report what had changed.
   5. Compact the boot volume, which moves every object including the kernel,
      and reboot from D once more.
+  6. Install a "kernel" that cannot start, reboot from D and let it hang, then
+     reboot again. The boot block must load the previous kernel, and the
+     driver must put it back as the kernel file.
 """
 import os, random, struct, subprocess, sys, tempfile, time
 
@@ -38,6 +41,19 @@ def dump(work, blocks):
     path = os.path.join(work, "partD.gs")
     tool("redsea.py", "raw", "vm", path, "--drive", "D", "--blocks", str(blocks))
     return path
+
+
+def guest(code, what, tries=100):
+    """Run HolyC in the guest; @DONE@ in code writes a marker the host waits for."""
+    tag = str(random.randrange(1 << 30))
+    done = f'FileWrite("C:/Home/GsKDone.TXT","{tag}",{len(tag)});'
+    tool("vm.py", "type", code.replace("@DONE@", done) + "\\n")
+    for _ in range(tries):
+        time.sleep(3)
+        r = tool("redsea.py", "cat", "vm", "Home/GsKDone.TXT", check=False)
+        if r.returncode == 0 and r.stdout.decode(errors="replace").strip() == tag:
+            return
+    fail(what + " did not finish")
 
 
 def state(work):
@@ -110,15 +126,7 @@ def main():
         print("     " + line)
 
     before = state.live
-    tag = str(random.randrange(1 << 30))
-    tool("vm.py", "type", f"if (GsCompactDrv('D')) FileWrite(\"C:/Home/GsKDone.TXT\",\"{tag}\",{len(tag)});\\n")
-    for _ in range(100):
-        time.sleep(3)
-        r = tool("redsea.py", "cat", "vm", "Home/GsKDone.TXT", check=False)
-        if r.returncode == 0 and r.stdout.decode(errors="replace").strip() == tag:
-            break
-    else:
-        fail("compacting D: did not finish")
+    guest("if (GsCompactDrv('D')) @DONE@", "compacting D:")
     tool("vm.py", "boot", "--drive", "D")
     pending, good3, head3, tail = state(work)
     if pending or good3 != head3:
@@ -130,6 +138,49 @@ def main():
     if tool("glasssea.py", "cat", d, "HomeSys.HC.Z").stdout != stock:
         fail("after compacting, HomeSys.HC is wrong")
     print(f"5. compacted the boot volume ({before // 2} KB -> {state.live // 2} KB in the log) and booted from D again")
+
+    kernel = tool("glasssea.py", "cat", d, "Kernel.BIN.C").stdout
+    guest("U8 *gk=MAlloc(100000);MemSet(gk,0xF4,100000);"      # 100 KB of HLT instructions
+          "if (GsFileWrite(GsVol('D'),\"/Kernel.BIN.C\",gk,100000) && GsBootCodeIns(GsVol('D'))) @DONE@",
+          "installing the broken kernel")
+    q = vm.Qmp()
+    q.cmd("system_reset")
+    tmp = os.path.join(work, "k.ppm")
+    for _ in range(60):                                   # until the boot loader's text screen is up
+        time.sleep(0.5)
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            if f.read(15).split()[1:3] != [b"640", b"480"]:
+                break
+    vm.settle(q, 1.5, 60)
+    q.keys(["2"])
+    time.sleep(20)
+    shot = os.path.join(ROOT, "build", "broken-kernel.png")
+    q.shot(shot)
+    q.shot(tmp)
+    with open(tmp, "rb") as f:
+        if f.read(15).split()[1:3] == [b"640", b"480"]:
+            fail("the broken kernel started TempleOS")
+    del q
+    print(f"6. installed a kernel that cannot start; booting from D hangs (screenshot: {shot})")
+    tool("vm.py", "boot", "--drive", "D")
+    pending, good4, head4, tail = state(work)
+    if pending or good4 != head4:
+        fail("after the kernel fall-back the system is not recorded as good")
+    d = dump(work, tail)
+    if tool("glasssea.py", "check", d, check=False).returncode:
+        fail("after the kernel fall-back the partition does not pass glasssea.py check")
+    if tool("glasssea.py", "cat", d, "Kernel.BIN.C").stdout != kernel:
+        fail("the previous kernel was not put back as /Kernel.BIN.C")
+    if "failed kernel" not in tool("glasssea.py", "log", d).stdout.decode():
+        fail('no "failed kernel" snapshot')
+    with open(d, "rb") as f:
+        f.seek(4 * 512)
+        tbl = f.read(512)
+    if tbl[:4] != b"GSKT" or struct.unpack_from("<H", tbl, 4)[0] != 0:
+        fail("the kernel table does not show a finished boot")
+    print("   booted from D again: the boot block loaded the previous kernel,")
+    print('   which is /Kernel.BIN.C again; the broken one is kept in snapshot "failed kernel"')
     print("PASS")
 
 
