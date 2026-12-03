@@ -286,7 +286,14 @@ def main():
     elif a.c == "reset":
         q.cmd("system_reset")
     elif a.c == "cd":                      # swap the disc; in the guest run DskChg('T');
-        q.cmd("blockdev-change-medium", device="cd0", filename=os.path.abspath(a.path), format="raw")
+        path = os.path.abspath(a.path)
+        q.cmd("blockdev-change-medium", device="cd0", filename=path, format="raw")
+        for _ in range(50):                 # wait for the drive to close on the new disc
+            cd = [b for b in q.cmd("query-block") if b.get("device") == "cd0"]
+            if cd and not cd[0].get("tray_open") and cd[0].get("inserted", {}).get("file") == path:
+                break
+            time.sleep(0.2)
+        time.sleep(1)                       # and for the guest to be able to notice
     elif a.c == "shot":
         q.shot(a.path)
     elif a.c == "type":

@@ -11,6 +11,14 @@
 //
 //TempleOS reserves letters Q to S for writable file-backed drives.
 //
+//A volume can also fill a hard disk partition, which then keeps its own
+//drive letter:
+//
+//  GsFmtDrv('D');			//Erases D and makes it GlassSea
+//  GsClone("C:/GlassSea/Main.BIN.C",'D');	//Or: move an existing volume there
+//
+//Such a partition is picked up again at every boot, when this file loads.
+//
 //This file belongs in the Adam task (it is loaded there at boot by
 //C:/GlassSea/GsLoad.HC): the kernel calls into it from every task, so it
 //must not disappear when the window that loaded it is closed. It can be
@@ -28,8 +36,12 @@ U0 GsDetachAll()
     gs_remount[i]=NULL;
     dv=&blkdev.drvs[i];
     if (dv->dv_signature==DRV_SIGNATURE_VAL && dv->fs_type==FSt_GLASSSEA) {
-      gs_remount[i]=AStrNew(dv->bd->file_dsk_name);
-      BlkDevDel(dv->bd);	//Closes the volume file
+      if (dv->bd->type==BDT_ATA)
+	dv->fs_type=FSt_UNKNOWN;	//A partition: found again by GsAttachAll()
+      else {
+	gs_remount[i]=AStrNew(dv->bd->file_dsk_name);
+	BlkDevDel(dv->bd);	//Closes the volume file
+      }
     }
   }
 }
@@ -235,7 +247,10 @@ public U0 GsUnmount(U8 drv_let)
       GsFlush(v);
     }
     gs_drv_vols[(ToUpper(drv_let)-'A')&31]=NULL;
-    BlkDevDel(Let2BlkDev(drv_let));	//Closes the volume file too
+    if (v->f)
+      BlkDevDel(Let2BlkDev(drv_let));	//Closes the volume file too
+    else
+      v->pdv->fs_type=FSt_UNKNOWN;	//A partition keeps its letter
     Free(v);
   }
 }
@@ -284,6 +299,133 @@ public U8 GsMount(U8 *filename,U8 drv_let=0)
   return res;
 }
 
+#define GS_MBR_TYPE	0x47	//Partition type byte: "not FAT, not RedSea"
+
+Bool GsAttachA(U8 drv_let)
+{//Start serving the GlassSea volume on a partition. Runs in Adam.
+  CDrv *dv=Let2Drv(drv_let,FALSE);
+  CGsVol *v;
+  if (!dv || dv->bd->type!=BDT_ATA || !GsIsVolume(dv) || !(v=GsOpenDrv(dv)))
+    return FALSE;
+  dv->spc=1;
+  dv->root_clus=v->root.addr;
+  dv->fs_type=FSt_GLASSSEA;
+  v->dv=dv;
+  gs_drv_vols[(dv->drv_let-'A')&31]=v;
+  return TRUE;
+}
+
+Bool GsAttach(U8 drv_let)
+{
+  if (Fs==adam_task)
+    gs_mount_res=GsAttachA(drv_let);
+  else
+    Adam("gs_mount_res=GsAttachA(%d);",drv_let);
+  return gs_mount_res;
+}
+
+U0 GsAttachAll()
+{//Find partitions the kernel did not recognise that hold GlassSea volumes.
+  I64 i;
+  CDrv *dv;
+  for (i=0;i<DRVS_NUM;i++) {
+    dv=&blkdev.drvs[i];
+    if (dv->dv_signature==DRV_SIGNATURE_VAL && dv->fs_type==FSt_UNKNOWN &&
+	  dv->bd && dv->bd->type==BDT_ATA)
+      GsAttachA(dv->drv_let);
+  }
+}
+
+CDrv *GsPrtTake(U8 drv_let)
+{//Get a hard disk partition ready to become GlassSea: checks, marks its
+//partition table entry, and drops whatever file system state it had.
+  CDrv *dv=Let2Drv(drv_let,FALSE);
+  CMasterBoot mbr;
+  I64 i,found=-1;
+  if (!dv || dv->bd->type!=BDT_ATA) {
+    "GlassSea: %C is not a hard disk partition\n",drv_let;
+    return NULL;
+  }
+  if (dv->drv_let==blkdev.boot_drv_let || dv==Let2Drv(':',FALSE)) {
+    "GlassSea: %C is the drive TempleOS booted from\n",drv_let;
+    return NULL;
+  }
+  ATAReadBlks(dv->bd,&mbr,0,1);
+  for (i=0;i<4;i++)
+    if (mbr.p[i].type && mbr.p[i].offset==dv->drv_offset)
+      found=i;
+  if (found<0) {
+    "GlassSea: %C is not a primary partition\n",drv_let;
+    return NULL;
+  }
+  if (GsVol(drv_let))
+    GsUnmount(drv_let);
+  mbr.p[found].type=GS_MBR_TYPE;
+  ATAWriteBlks(dv->bd,&mbr,0,1);
+  DskCacheInvalidate(dv);
+  dv->fs_type=FSt_UNKNOWN;
+  return dv;
+}
+
+public Bool GsFmtDrv(U8 drv_let,Bool confirm=TRUE,I64 policy=0)
+{//Erase a hard disk partition and make it an empty GlassSea volume.
+  CDrv *dv;
+  CGsVol t;
+  if (confirm) {
+    "This erases everything on drive %C.\n",drv_let;
+    if (!AreYouSure)
+      return FALSE;
+  }
+  if (!(dv=GsPrtTake(drv_let)))
+    return FALSE;
+  MemSet(&t,0,sizeof(CGsVol));
+  t.pdv=dv;
+  t.base=dv->drv_offset;
+  GsFmtBlocks(&t,dv->size,policy);
+  return GsAttach(drv_let);
+}
+
+public Bool GsClone(U8 *filename,U8 drv_let,Bool confirm=TRUE)
+{//Move a volume from a file onto a hard disk partition, erasing the
+//partition. Block addresses inside a volume count from its own start, so
+//this is a plain copy of the blocks in use; only the size in the boot
+//block changes. Every hash, file and snapshot comes across unchanged.
+  CGsVol *src,t;
+  CGsBoot *boot;
+  CDrv *dv;
+  U8 *buf;
+  I64 blk,n;
+  if (!(src=GsOpen(filename)))
+    return FALSE;
+  if (confirm) {
+    "This erases everything on drive %C.\n",drv_let;
+    if (!AreYouSure) {
+      GsClose(src);
+      return FALSE;
+    }
+  }
+  if (!(dv=GsPrtTake(drv_let)) || src->tail>dv->size) {
+    GsClose(src);
+    return FALSE;
+  }
+  MemSet(&t,0,sizeof(CGsVol));
+  t.pdv=dv;
+  t.base=dv->drv_offset;
+  buf=MAlloc(128*512);
+  for (blk=1;blk<src->tail;blk+=n) {//Head slots, then the log
+    n=MinI64(128,src->tail-blk);
+    GsBlkRead(src,buf,blk,n);
+    GsBlkWrite(&t,buf,blk,n);
+  }
+  boot=buf;
+  GsBlkRead(src,boot,0,1);
+  boot->blocks=dv->size;
+  GsBlkWrite(&t,boot,0,1);	//Last, so a half-made copy is not a volume
+  Free(buf);
+  GsClose(src);
+  return GsAttach(drv_let);
+}
+
 fp_gs_file_read=&GsDrvFileRead;
 fp_gs_file_write=&GsDrvFileWrite;
 fp_gs_files_find=&GsDrvFilesFind;
@@ -303,3 +445,4 @@ U0 GsReattachAll()
     }
 }
 GsReattachAll;
+GsAttachAll;

@@ -308,7 +308,9 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-Stages 1 to 3 are done, with the volume living in a file on `C:`. The drive
+Stages 1 to 4 are done: a volume can live in a file on `C:` or fill a disk
+partition, and moving between the two is a block-for-block copy that leaves
+every hash unchanged. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel
 and routes its cases through function pointers set by `GsDrv.HC`.
 

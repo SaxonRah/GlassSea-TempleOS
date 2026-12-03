@@ -1,6 +1,6 @@
-//GlassSea: a GlassSea volume stored in a file.
-//To be written to, the file must be contiguous: on a FAT32 drive give it a
-//name ending in ".C" (for example C:/Home/Vol.BIN.C).
+//GlassSea: a GlassSea volume stored in a file or filling a disk partition.
+//A volume file that will be written to must be contiguous: on a FAT32 drive
+//give it a name ending in ".C" (for example C:/Home/Vol.BIN.C).
 //The format is described in docs/FORMAT.md of the GlassSea repository.
 //Needs Sha256.HC.
 
@@ -67,7 +67,9 @@ class CGsDirty
 
 class CGsVol
 {
-  CFile	*f;
+  CFile	*f;	//The volume file, or NULL when the volume is a partition:
+  CDrv	*pdv;	//then this is the partition
+  I64	base;	//and this its first block on the disk
   I64	blocks,seq,tail,policy,slot;
   CGsPtr root,commit;
   Bool	verify;	//Check every hash on read
@@ -82,6 +84,20 @@ class CGsVol
 };
 
 extern Bool GsFlush(CGsVol *v,U8 *label=NULL);
+
+Bool GsBlkRead(CGsVol *v,U8 *buf,I64 blk,I64 cnt)
+{//All volume I/O goes through these two. blk counts from the volume start.
+  if (v->f)
+    return FBlkRead(v->f,buf,blk,cnt);
+  return BlkRead(v->pdv,buf,v->base+blk,cnt);
+}
+
+Bool GsBlkWrite(CGsVol *v,U8 *buf,I64 blk,I64 cnt)
+{
+  if (v->f)
+    return FBlkWrite(v->f,buf,blk,cnt);
+  return BlkWrite(v->pdv,buf,v->base+blk,cnt);
+}
 
 #define GS_POLICY_EVERY_WRITE	1
 #define GS_COMMIT_AUTO		1
@@ -114,33 +130,22 @@ public U0 GsClose(CGsVol *v)
   }
 }
 
-public CGsVol *GsOpen(U8 *filename,Bool write=FALSE)
-{//Open a volume file. Returns NULL if it is not a usable GlassSea volume.
-  U8 *flags="r";
-  CGsVol *v=CAlloc(sizeof(CGsVol));
+Bool GsOpenHead(CGsVol *v,U8 *what)
+{//Read the boot block and pick the newer valid head slot.
   CGsBoot *boot=MAlloc(512);
   CGsHead *a=MAlloc(512),*b=MAlloc(512),*best=NULL;
-  v->verify=TRUE;
-  v->writable=write;
-  v->mem_task=Fs;
-  if (write)
-    flags="wc+";
-  else if (IsDotC(filename))
-    flags="rc";
   if (sizeof(CGsEntry)!=128 || sizeof(CGsHead)!=512 || sizeof(CGsHdr)!=512 ||
 	sizeof(CGsBoot)!=512 || sizeof(CGsCommit)!=512 || sizeof(CGsPtr)!=48)
     "GlassSea: structure sizes are wrong\n";
-  else if (!(v->f=FOpen(filename,flags)))
-    "GlassSea: can't open %s\n",filename;
   else {
-    FBlkRead(v->f,boot,0,1);
+    GsBlkRead(v,boot,0,1);
     if (MemCmp(boot->magic,"GLASSSEA",8) || boot->signature!=0x47 ||
 	  boot->sig2!=0xAA55 || boot->version!=1)
-      "GlassSea: %s is not a version 1 GlassSea volume\n",filename;
+      "GlassSea: %s is not a version 1 GlassSea volume\n",what;
     else {
       v->blocks=boot->blocks;
-      FBlkRead(v->f,a,1,1);
-      FBlkRead(v->f,b,2,1);
+      GsBlkRead(v,a,1,1);
+      GsBlkRead(v,b,2,1);
       if (GsHeadOk(a)) {
 	best=a;
 	v->slot=1;
@@ -163,11 +168,54 @@ public CGsVol *GsOpen(U8 *filename,Bool write=FALSE)
   Free(boot);
   Free(a);
   Free(b);
-  if (!best) {
-    GsClose(v);
-    return NULL;
-  }
-  return v;
+  return best!=NULL;
+}
+
+public CGsVol *GsOpen(U8 *filename,Bool write=FALSE)
+{//Open a volume file. Returns NULL if it is not a usable GlassSea volume.
+  U8 *flags="r";
+  CGsVol *v=CAlloc(sizeof(CGsVol));
+  v->verify=TRUE;
+  v->writable=write;
+  v->mem_task=Fs;
+  if (write)
+    flags="wc+";
+  else if (IsDotC(filename))
+    flags="rc";
+  if (!(v->f=FOpen(filename,flags)))
+    "GlassSea: can't open %s\n",filename;
+  else if (GsOpenHead(v,filename))
+    return v;
+  GsClose(v);
+  return NULL;
+}
+
+public Bool GsIsVolume(CDrv *dv)
+{//Does this partition hold a GlassSea volume?
+  CGsBoot *boot=MAlloc(512);
+  Bool res=FALSE;
+  try {
+    BlkRead(dv,boot,dv->drv_offset,1);
+    res=!MemCmp(boot->magic,"GLASSSEA",8) && boot->signature==0x47 &&
+	  boot->sig2==0xAA55;
+  } catch
+    Fs->catch_except=TRUE;
+  Free(boot);
+  return res;
+}
+
+public CGsVol *GsOpenDrv(CDrv *dv)
+{//Open the volume that fills a disk partition.
+  CGsVol *v=CAlloc(sizeof(CGsVol));
+  v->verify=TRUE;
+  v->writable=TRUE;
+  v->mem_task=Fs;
+  v->pdv=dv;
+  v->base=dv->drv_offset;
+  if (GsOpenHead(v,"the partition") && v->blocks<=dv->size)
+    return v;
+  Free(v);
+  return NULL;
 }
 
 U0 GsHash(I64 type,U8 *data,I64 size,U8 *out)
@@ -200,7 +248,7 @@ public U8 *GsLoad(CGsVol *v,CGsPtr *p,I64 type)
   CGsHdr *hdr=MAlloc(512);
   U8 sum[32],*buf=NULL;
   I64 blks=(p->size+511)>>9;
-  FBlkRead(v->f,hdr,p->addr,1);
+  GsBlkRead(v,hdr,p->addr,1);
   Sha256(hdr,64,sum);
   if (MemCmp(hdr->magic,"GSOBJECT",8) || MemCmp(sum,hdr->hdr_check,32))
     "GlassSea: block %d is not an object header\n",p->addr;
@@ -209,7 +257,7 @@ public U8 *GsLoad(CGsVol *v,CGsPtr *p,I64 type)
   else {
     buf=MAlloc((blks<<9)+1);
     if (blks)
-      FBlkRead(v->f,buf,p->addr+1,blks);
+      GsBlkRead(v,buf,p->addr+1,blks);
     buf[p->size]=0;
     if (v->verify) {
       GsHash(type,buf,p->size,sum);
@@ -229,7 +277,7 @@ public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
   CGsHdr *hdr=MAlloc(512);
   CGsPtr p;
   U8 sum[32],*res=NULL;
-  FBlkRead(v->f,hdr,addr,1);
+  GsBlkRead(v,hdr,addr,1);
   Sha256(hdr,64,sum);
   if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32)) {
     p.addr=addr;
@@ -428,12 +476,12 @@ Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
   hdr->seq=v->seq+1;
   MemCpy(hdr->hash,hash,32);
   Sha256(hdr,64,hdr->hdr_check);
-  FBlkWrite(v->f,hdr,v->tail,1);
+  GsBlkWrite(v,hdr,v->tail,1);
   Free(hdr);
   if (blks) {
     buf=CAlloc(blks<<9);
     MemCpy(buf,payload,size);
-    FBlkWrite(v->f,buf,v->tail+1,blks);
+    GsBlkWrite(v,buf,v->tail+1,blks);
     Free(buf);
   }
   out->addr=v->tail;
@@ -454,7 +502,7 @@ U0 GsHeadWrite(CGsVol *v)
   h->policy=v->policy;
   Sha256(h,480,h->check);
   v->slot=3-v->slot;
-  FBlkWrite(v->f,h,v->slot,1);
+  GsBlkWrite(v,h,v->slot,1);
   v->seq++;
   if (v->dv)
     v->dv->root_clus=v->root.addr;
@@ -998,24 +1046,15 @@ public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
     GsDiffTree(v,&a,&b,"");
 }
 
-public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
-{//Create a new, empty volume file and open it for writing.
-//On FAT32 the name must end in ".C" so the file is contiguous.
-  CFile *f;
+U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
+{//Lay down an empty volume through t, which needs only f or pdv/base set.
   CGsBoot *boot;
   CGsHdr *hdr;
   CGsHead *h;
-  U8 *zero;
+  U8 *zero=CAlloc(512);
   I64 i;
-  if (blocks<32)
-    return NULL;
-  if (!(f=FOpen(filename,"wc",blocks))) {
-    "GlassSea: can't create %s\n",filename;
-    return NULL;
-  }
-  zero=CAlloc(512);
-  for (i=0;i<=16;i++)
-    FBlkWrite(f,zero,i,1);
+  for (i=1;i<=16;i++)
+    GsBlkWrite(t,zero,i,1);
   Free(zero);
   boot=CAlloc(512);
   boot->jump[0]=0xEB;
@@ -1029,7 +1068,7 @@ public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
   boot->unique_id=GetTSC^Now;
   boot->created=Now;
   boot->sig2=0xAA55;
-  FBlkWrite(f,boot,0,1);
+  GsBlkWrite(t,boot,0,1);
   Free(boot);
   hdr=CAlloc(512);	//The first root: an empty directory.
   MemCpy(hdr->magic,"GSOBJECT",8);
@@ -1037,7 +1076,7 @@ public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
   hdr->seq=1;
   Sha256("",0,hdr->hash);
   Sha256(hdr,64,hdr->hdr_check);
-  FBlkWrite(f,hdr,16,1);
+  GsBlkWrite(t,hdr,16,1);
   h=CAlloc(512);
   MemCpy(h->magic,"GSHEAD",6);
   h->seq=1;
@@ -1046,9 +1085,23 @@ public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
   MemCpy(h->root.hash,hdr->hash,32);
   h->policy=policy;
   Sha256(h,480,h->check);
-  FBlkWrite(f,h,1,1);
+  GsBlkWrite(t,h,1,1);
   Free(hdr);
   Free(h);
-  FClose(f);
+}
+
+public CGsVol *GsFmt(U8 *filename,I64 blocks,I64 policy=0)
+{//Create a new, empty volume file and open it for writing.
+//On FAT32 the name must end in ".C" so the file is contiguous.
+  CGsVol t;
+  if (blocks<32)
+    return NULL;
+  MemSet(&t,0,sizeof(CGsVol));
+  if (!(t.f=FOpen(filename,"wc",blocks))) {
+    "GlassSea: can't create %s\n",filename;
+    return NULL;
+  }
+  GsFmtBlocks(&t,blocks,policy);
+  FClose(t.f);
   return GsOpen(filename,TRUE);
 }
