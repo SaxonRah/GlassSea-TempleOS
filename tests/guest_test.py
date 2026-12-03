@@ -254,6 +254,15 @@ def part_drive(args, run_id, work):
            (sorted(set(listing[1:]) - set(dup)), len(dup), len(dup[0]) if dup else 0),
            (["after_del", "drive"], 1, len("after_del~") + 4))
     expect("GsDiffFile: changed lines, and an unchanged file", fact.get("DIFFFILE"), "3 0 -2 b|+2 B|+5 e|")
+    def host_hist(path):
+        r = tool("glasssea.py", "hist", d, path, check=False)
+        return [l[0] + " " + l[22:] for l in r.stdout.decode().splitlines()]
+    want = "|".join(host_hist("L.TXT") + [""]) + "; " + "|".join(host_hist("Tree/Sub/Note.TXT") + [""]) + "; "
+    expect("GsHist agrees with glasssea.py hist", (fact.get("HIST") or "").rstrip(), f"2 2 0 {want}".rstrip())
+    expect("glasssea.py hist itself", (host_hist("L.TXT"), host_hist("Tree/Sub/Note.TXT")),
+           (["M head", "A drive"], ["D after del", "A drive"]))
+    expect("a snapshot directory name works as a reference; GsBrowse and GsBrowseChg count right",
+           fact.get("BROWSE"), "3 3 3")
     back = tool("redsea.py", "cat", "vm", "Home/GsBack.HC", "--drive", SCRATCH, check=False)
     expect("Copy from the drive back to C:", back.stdout, b"I64 gs_d_probe=11*3;\n")
     if len(FAILS) == before:
@@ -331,7 +340,7 @@ def main():
                       "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
         with open(os.path.join(tree, *rel.split("/")), "wb") as f:
             f.write(data)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

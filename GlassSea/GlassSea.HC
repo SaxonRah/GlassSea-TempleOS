@@ -969,8 +969,11 @@ public U0 GsPolicySet(CGsVol *v,I64 policy)
   }
 }
 
+extern Bool GsSnapDirRoot(CGsVol *v,U8 *name,CGsPtr *root);
+
 public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
-{//ref is "head", a snapshot name, or "~N" for the Nth snapshot back.
+{//ref is "head", a snapshot name, "~N" for the Nth snapshot back, or the
+//name of a snapshot's directory under /.snap.
   CGsPtr p;
   CGsCommit *c;
   I64 i=0,want=-1;
@@ -993,6 +996,8 @@ public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
     Free(c);
     i++;
   }
+  if (!found)
+    found=GsSnapDirRoot(v,ref,root);	//The name its directory has under /.snap
   if (!found && !quiet)
     "GlassSea: no snapshot matches '%s'\n",ref;
   return found;
@@ -1069,6 +1074,22 @@ public CGsEntry *GsSnapList(CGsVol *v,I64 *_n)
     n++;
   }
   *_n=n;
+  return res;
+}
+
+Bool GsSnapDirRoot(CGsVol *v,U8 *name,CGsPtr *root)
+{//The root of the snapshot whose directory under /.snap has this name.
+  CGsEntry *e;
+  I64 i,n;
+  Bool res=FALSE;
+  if (e=GsSnapList(v,&n)) {
+    for (i=0;i<n && !res;i++)
+      if (!StrCmp(e[i].name,name)) {
+	GsEntryPtr(&e[i],root);
+	res=TRUE;
+      }
+    Free(e);
+  }
   return res;
 }
 
@@ -1375,12 +1396,17 @@ public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
 
 U8 *gs_diff_out=NULL;	//If set, GsDiff appends here instead of printing.
 
+U0 (*gs_diff_fp)(U8 *kind,U8 *prefix,CGsEntry *e,U8 *slash);	//If set, called for
+gs_diff_fp=NULL;		//each difference; nothing is printed or appended
+
 U0 GsDiffLine(U8 *kind,U8 *prefix,CGsEntry *e)
 {
   U8 *slash="";
   if ((e->attr&RS_ATTR_DIR) && *kind!='M')
     slash="/";
-  if (gs_diff_out)
+  if (gs_diff_fp)
+    (*gs_diff_fp)(kind,prefix,e,slash);
+  else if (gs_diff_out)
     CatPrint(gs_diff_out,"%s %s%s%s\n",kind,prefix,e->name,slash);
   else
     "%s %s%s%s\n",kind,prefix,e->name,slash;

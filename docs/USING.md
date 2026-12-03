@@ -70,7 +70,9 @@ So every TempleOS command works on history. A snapshot's directory has the
 snapshot's name, with spaces and other characters that cannot be in a file
 name turned into `_`. If a newer snapshot already has that name, or there is
 no name, `~` and the first digits of the snapshot's hash are added (shown by
-`Dir`). The references `GsDiff` takes work too: `C:/.snap/~1/...`.
+`Dir`). The references `GsDiff` takes work too: `C:/.snap/~1/...`. And the
+other way round: every command that takes a snapshot also takes its
+directory name, which is how to name one of two snapshots called the same.
 
 `/.snap` does not show up in `Dir("C:/")`, so nothing that walks the whole
 drive wanders into history. Nothing under it can be written.
@@ -87,6 +89,38 @@ files. For a side-by-side review where you choose what to take, TempleOS's
 own `Diff` works on a snapshot directory:
 
     Diff("C:/Kernel/KMain.HC.Z","C:/.snap/before_I_break_it/Kernel/KMain.HC.Z");
+
+### History, to click through
+
+    GsBrowse;
+
+lists every snapshot of the drive you are on, newest first, with links, the
+way TempleOS's own documents work:
+
+- `[files]` lists the snapshot's directory. The files in that listing open
+  when clicked, as in any `Dir`.
+- `[changes]` shows what changed in that snapshot compared with the one
+  before it. Each file there has `[old]` and `[new]` to open either version
+  and `[lines]` for the line-by-line diff.
+- `[roll back]` asks, then makes that snapshot current.
+
+What a link opens is a window of its own; `ESC` closes it.
+
+![GsBrowse, with the changes of one snapshot opened](browse.png)
+
+The history of one file or directory:
+
+    GsHist(GsVol('C'),"/Kernel/KMain.HC.Z");
+
+    M now, not in a snapshot yet
+      [open] [lines]
+    M before_I_break_it  12/03/26 08:28:19
+      [open] [lines]
+    A installed  12/03/26 06:54:02
+      [open]
+
+One entry per snapshot in which it was added (`A`), modified (`M`) or deleted
+(`D`). Snapshots in which it stayed the same are left out.
 
 ### Going back
 

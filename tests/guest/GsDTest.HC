@@ -107,6 +107,24 @@ U0 GdSnapDirs()
     if (*p=='\n')
       *p='|';
   gd_o+=StrLen(StrPrint(gd_o,"DIFFFILE %d %d %s\n",a,b,out));
+  *out=0;	//History of a changed file, a deleted one, and one that never was
+  gs_diff_out=out;
+  a=GsHist(GsVol('R'),"/L.TXT");
+  CatPrint(out,"; ");
+  b=GsHist(GsVol('R'),"/Tree/Sub/Note.TXT");
+  CatPrint(out,"; ");
+  c=GsHist(GsVol('R'),"/Nope.TXT");
+  gs_diff_out=NULL;
+  for (p=out;*p;p++)
+    if (*p=='\n')
+      *p='|';
+  gd_o+=StrLen(StrPrint(gd_o,"HIST %d %d %d %s\n",a,b,c,out));
+  a=GsDiffFile(GsVol('R'),"/L.TXT","after_del");	//A directory name as a reference
+  Silent;
+  b=GsBrowse('R');		//The clickable pages: that they run, and what they count
+  c=GsBrowseChg('R',"drive","after_del");
+  Silent(OFF);
+  gd_o+=StrLen(StrPrint(gd_o,"BROWSE %d %d %d\n",a,b,c));
   Free(out);
 }
 

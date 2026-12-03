@@ -14,6 +14,7 @@ Cd(__DIR__);;
 #ifdef FSt_GLASSSEA
 #include "GsBootHD"
 #include "GsDrv"
+#include "GsBrowse"
 #endif
 
 Cd(gs_load_dir);;
