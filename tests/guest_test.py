@@ -171,6 +171,21 @@ def part_write(args, run_id, work):
     # the first empty root plus D/E, D, M and the new root; the deleted file's data is the second orphan
     expect("batch: each directory written once", out, "46 objects (41 files, 5 directories, 0 snapshots), 2 unreachable")
 
+    c = pull("GsC.BIN.C", work)                           # compacted many times, log gone round the end
+    healthy("compacted volume", c)
+    v = gs.Volume(c)
+    expect("C head", fact.get("C"), f"{v.seq} {v.tail} {v.root[2].hex()}")
+    expect("compact: kept snapshots", [x["name"] for x in v.commits()], ["b"])
+    v.f.close()
+    expect("compact: reclaimed more than two thirds", fact.get("COMPACT"), "1 1")
+    expect("compact: the log went round the end of the volume", fact.get("WRAPPED"), "1 1")
+    churn = bytearray((i * 13) & 0xFF for i in range(70000))
+    churn[0], churn[1] = 109, 9
+    expect("compact: files", names(c), ["Dir/", "Dir/Churn.BIN", "Dir/Other.BIN", "Keep.TXT"])
+    expect("compact: newest contents", cat(c, "Dir/Churn.BIN") == bytes(churn), True)
+    expect("compact: older file", cat(c, "Keep.TXT"), b"keep")
+    expect("compact: nothing unreachable left", " 0 unreachable" in text(tool("glasssea.py", "check", c, check=False)), True)
+
     f = pull("GsF.BIN.C", work)                           # too small for the big file
     healthy("full volume", f)
     v = gs.Volume(f)
@@ -189,7 +204,7 @@ def part_write(args, run_id, work):
     expect("Hello.HC still there", cat(h, "Hello.HC"), b"I64 gs_exe_probe=6*7;\n")
     expect("no guest file in the earlier snapshot", cat(h, "Guest.TXT", "second"), None)
     if len(FAILS) == before:
-        print(f"write: four guest-written volumes pass check and match expectations ({secs:.0f}s)")
+        print(f"write: five guest-written volumes pass check and match expectations ({secs:.0f}s)")
 
 
 def part_drive(args, run_id, work):
@@ -291,7 +306,7 @@ def main():
                       "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
         with open(os.path.join(tree, *rel.split("/")), "wb") as f:
             f.write(data)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsDrv.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

@@ -10,6 +10,7 @@ Cd(__DIR__);;
 #include "GlassSea"
 
 #ifdef FSt_GLASSSEA
+#include "GsBootHD"
 #include "GsDrv"
 
 #define GS_MAIN_VOL	"C:/GlassSea/Main.BIN.C"

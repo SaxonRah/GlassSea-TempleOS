@@ -35,8 +35,10 @@ class CGsHead
   U8	magic[8];
   I64	seq,tail;
   CGsPtr root,commit;
-  I64	policy;
-  U8	reserved[352],check[32];
+  I64	policy,
+	start,	//First block of the live log (0 on old volumes: means 16)
+	wrap;	//Where the log went round the end of the volume, or 0
+  U8	reserved[336],check[32];
 };
 
 class CGsBoot
@@ -70,7 +72,8 @@ class CGsVol
   CFile	*f;	//The volume file, or NULL when the volume is a partition:
   CDrv	*pdv;	//then this is the partition
   I64	base;	//and this its first block on the disk
-  I64	blocks,seq,tail,policy,slot;
+  I64	blocks,seq,tail,policy,slot,
+	start,wrap;	//The live log is start..tail, round the end at wrap
   CGsPtr root,commit;
   Bool	verify;	//Check every hash on read
   Bool	writable;
@@ -79,7 +82,7 @@ class CGsVol
   I64	batch,next_fake;	//GsBegin() depth; counter for CGsDirty.id
   Bool	failed;
   CGsDirty *dirty;
-  I64	b_tail;	//State to return to if the batch fails
+  I64	b_tail,b_wrap;	//State to return to if the batch fails
   CGsPtr b_root,b_commit;
 };
 
@@ -161,6 +164,10 @@ Bool GsOpenHead(CGsVol *v,U8 *what)
 	v->seq=best->seq;
 	v->tail=best->tail;
 	v->policy=best->policy;
+	v->start=best->start;
+	if (!v->start)
+	  v->start=16;
+	v->wrap=best->wrap;
 	MemCpy(&v->root,&best->root,sizeof(CGsPtr));
 	MemCpy(&v->commit,&best->commit,sizeof(CGsPtr));
       }
@@ -273,23 +280,34 @@ public U8 *GsLoad(CGsVol *v,CGsPtr *p,I64 type)
   return buf;
 }
 
-public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
-{//Load an object knowing only its address, trusting its own header.
+public Bool GsPtrAt(CGsVol *v,I64 addr,I64 type,CGsPtr *p)
+{//Make a full pointer to the object at addr from its own header.
   CGsHdr *hdr=MAlloc(512);
-  CGsPtr p;
-  U8 sum[32],*res=NULL;
-  GsBlkRead(v,hdr,addr,1);
-  Sha256(hdr,64,sum);
-  if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32)) {
-    p.addr=addr;
-    p.size=hdr->size;
-    MemCpy(p.hash,hdr->hash,32);
-    if (_size)
-      *_size=p.size;
-    res=GsLoad(v,&p,type);
+  U8 sum[32];
+  Bool res=FALSE;
+  if (0<addr<v->blocks) {
+    GsBlkRead(v,hdr,addr,1);
+    Sha256(hdr,64,sum);
+    if (!MemCmp(hdr->magic,"GSOBJECT",8) && !MemCmp(sum,hdr->hdr_check,32) &&
+	  hdr->type==type) {
+      p->addr=addr;
+      p->size=hdr->size;
+      MemCpy(p->hash,hdr->hash,32);
+      res=TRUE;
+    }
   }
   Free(hdr);
   return res;
+}
+
+public U8 *GsLoadAt(CGsVol *v,I64 addr,I64 type,I64 *_size=NULL)
+{//Load an object knowing only its address, trusting its own header.
+  CGsPtr p;
+  if (!GsPtrAt(v,addr,type,&p))
+    return NULL;
+  if (_size)
+    *_size=p.size;
+  return GsLoad(v,&p,type);
 }
 
 CGsDirty *GsDirtyById(CGsVol *v,I64 id)
@@ -466,7 +484,18 @@ Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
     "GlassSea: volume is open read-only\n";
     return FALSE;
   }
-  if (v->tail+1+blks>v->blocks) {
+//The live log runs from start to tail and may go round the end of the
+//volume once (wrap marks where). Free space is whatever is not in it.
+  if (v->tail>=v->start && !v->wrap) {
+    if (v->tail+1+blks>v->blocks) {
+      if (16+1+blks>v->start) {
+	"GlassSea: volume full\n";
+	return FALSE;
+      }
+      v->wrap=v->tail;
+      v->tail=16;
+    }
+  } else if (v->tail+1+blks>v->start) {
     "GlassSea: volume full\n";
     return FALSE;
   }
@@ -501,6 +530,8 @@ U0 GsHeadWrite(CGsVol *v)
   MemCpy(&h->root,&v->root,sizeof(CGsPtr));
   MemCpy(&h->commit,&v->commit,sizeof(CGsPtr));
   h->policy=v->policy;
+  h->start=v->start;
+  h->wrap=v->wrap;
   Sha256(h,480,h->check);
   v->slot=3-v->slot;
   GsBlkWrite(v,h,v->slot,1);
@@ -738,6 +769,7 @@ Bool GsApply(CGsVol *v,U8 *path,CGsEntry *leaf)
 U0 GsBatchSave(CGsVol *v)
 {
   v->b_tail=v->tail;
+  v->b_wrap=v->wrap;
   MemCpy(&v->b_root,&v->root,sizeof(CGsPtr));
   MemCpy(&v->b_commit,&v->commit,sizeof(CGsPtr));
   v->failed=FALSE;
@@ -748,6 +780,7 @@ U0 GsBatchUndo(CGsVol *v)
   while (v->dirty)
     GsDirtyFree(v,v->dirty);
   v->tail=v->b_tail;
+  v->wrap=v->b_wrap;
   MemCpy(&v->root,&v->b_root,sizeof(CGsPtr));
   MemCpy(&v->commit,&v->b_commit,sizeof(CGsPtr));
   v->failed=FALSE;
@@ -994,6 +1027,184 @@ public Bool GsRootSet(CGsVol *v,CGsPtr *root)
   return TRUE;
 }
 
+//**************** Reclaiming space ****************
+//Nothing is ever freed in place. GsCompact() copies everything that can
+//still be reached to the free end of the log, then lets go of all the old
+//copies at once with a single head write. Hashes do not change, because
+//they never covered addresses; only the addresses inside trees and
+//commits do. If it fails part way, nothing has been published and the
+//volume is as it was.
+
+class CGsMemo
+{//Old address -> new address of every object copied so far.
+  I64	n,cap,*old,*neu,
+	first;	//Address of the first copy, the new start of the log
+  Bool	ok;
+};
+
+I64 GsMemoGet(CGsMemo *m,I64 old)
+{
+  I64 i;
+  for (i=0;i<m->n;i++)
+    if (m->old[i]==old)
+      return m->neu[i];
+  return -1;
+}
+
+U0 GsMemoPut(CGsMemo *m,I64 old,I64 neu)
+{
+  I64 *a,*b;
+  if (m->n==m->cap) {
+    m->cap=m->cap*2+64;
+    a=MAlloc(m->cap*8);
+    b=MAlloc(m->cap*8);
+    MemCpy(a,m->old,m->n*8);
+    MemCpy(b,m->neu,m->n*8);
+    Free(m->old);
+    Free(m->neu);
+    m->old=a;
+    m->neu=b;
+  }
+  m->old[m->n]=old;
+  m->neu[m->n++]=neu;
+}
+
+I64 GsCpPut(CGsVol *v,CGsMemo *m,I64 type,U8 *payload,CGsPtr *p)
+{//Append a copy of the object p points to; returns its new address.
+  CGsPtr q;
+  if (!GsAppend(v,type,payload,p->size,p->hash,&q)) {
+    m->ok=FALSE;
+    return 0;
+  }
+  if (m->first<0)
+    m->first=q.addr;
+  GsMemoPut(m,p->addr,q.addr);
+  return q.addr;
+}
+
+I64 GsCpBlob(CGsVol *v,CGsMemo *m,CGsPtr *p)
+{
+  U8 *buf;
+  I64 res=GsMemoGet(m,p->addr);
+  if (res<0) {
+    res=0;
+    if (buf=GsLoad(v,p,GS_BLOB)) {
+      res=GsCpPut(v,m,GS_BLOB,buf,p);
+      Free(buf);
+    } else
+      m->ok=FALSE;
+  }
+  return res;
+}
+
+I64 GsCpTree(CGsVol *v,CGsMemo *m,CGsPtr *p)
+{//Children first, so the copy can carry their new addresses.
+  CGsEntry *e;
+  CGsPtr q;
+  I64 i,res=GsMemoGet(m,p->addr);
+  if (res>=0)
+    return res;
+  if (!(e=GsLoad(v,p,GS_TREE))) {
+    m->ok=FALSE;
+    return 0;
+  }
+  for (i=0;i<p->size/128 && m->ok;i++) {
+    GsEntryPtr(&e[i],&q);
+    if (e[i].attr&RS_ATTR_DIR)
+      e[i].addr=GsCpTree(v,m,&q);
+    else
+      e[i].addr=GsCpBlob(v,m,&q);
+  }
+  res=0;
+  if (m->ok)
+    res=GsCpPut(v,m,GS_TREE,e,p);
+  Free(e);
+  return res;
+}
+
+public I64 GsLive(CGsVol *v)
+{//Blocks in the log, live or not.
+  if (v->wrap)
+    return v->wrap-v->start+v->tail-16;
+  return v->tail-v->start;
+}
+
+public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
+	CGsPtr *blobs=NULL,I64 blob_cnt=0)
+{//Reclaim space. keep=N forgets all but the newest N snapshots (-1 keeps
+//them all). trees and blobs are further things to keep that nothing in the
+//volume points to; their addresses are updated in place.
+  CGsMemo m;
+  CGsCommit **cs,*c;
+  CGsPtr p,*ps,new_root,new_commit;
+  I64 i,n=0,addr,prev=0,old_tail=v->tail,old_wrap=v->wrap;
+  if (!v->writable || !GsSync(v))
+    return FALSE;
+  MemSet(&m,0,sizeof(CGsMemo));
+  m.first=-1;
+  m.ok=TRUE;
+
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));	//Count the snapshots to keep
+  while (p.addr && n!=keep && (c=GsLoad(v,&p,GS_COMMIT))) {
+    n++;
+    MemCpy(&p,&c->parent,sizeof(CGsPtr));
+    Free(c);
+  }
+  cs=CAlloc((n+1)*sizeof(U8 *));
+  ps=CAlloc((n+1)*sizeof(CGsPtr));
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  for (i=0;i<n;i++) {//Newest first
+    MemCpy(&ps[i],&p,sizeof(CGsPtr));
+    cs[i]=GsLoad(v,&p,GS_COMMIT);
+    MemCpy(&p,&cs[i]->parent,sizeof(CGsPtr));
+  }
+
+  MemCpy(&new_root,&v->root,sizeof(CGsPtr));
+  new_root.addr=GsCpTree(v,&m,&v->root);
+  for (i=n-1;i>=0 && m.ok;i--) {//Oldest kept first
+    cs[i]->root.addr=GsCpTree(v,&m,&cs[i]->root);
+    cs[i]->parent.addr=prev;	//0 for the oldest: its parent's hash stays,
+				//so its own hash does, but history ends here
+    if (m.ok)
+      prev=GsCpPut(v,&m,GS_COMMIT,cs[i],&ps[i]);
+  }
+  for (i=0;i<tree_cnt && m.ok;i++)
+    if (trees[i].addr) {
+      addr=GsCpTree(v,&m,&trees[i]);
+      trees[i].addr=addr;
+    }
+  for (i=0;i<blob_cnt && m.ok;i++)
+    if (blobs[i].addr) {
+      addr=GsCpBlob(v,&m,&blobs[i]);
+      blobs[i].addr=addr;
+    }
+  MemSet(&new_commit,0,sizeof(CGsPtr));
+  if (n) {
+    MemCpy(&new_commit,&v->commit,sizeof(CGsPtr));
+    new_commit.addr=prev;
+  }
+  for (i=0;i<n;i++)
+    Free(cs[i]);
+  Free(cs);
+  Free(ps);
+  Free(m.old);
+  Free(m.neu);
+  if (!m.ok) {
+    v->tail=old_tail;
+    v->wrap=old_wrap;
+    "GlassSea: not enough free space to compact\n";
+    return FALSE;
+  }
+  MemCpy(&v->root,&new_root,sizeof(CGsPtr));
+  MemCpy(&v->commit,&new_commit,sizeof(CGsPtr));
+  v->start=m.first;
+  if (m.first<v->tail)
+    v->wrap=0;	//The copies do not go round the end, so nothing does now
+  GsHeadWrite(v);
+  GsBatchSave(v);
+  return TRUE;
+}
+
 U8 *gs_diff_out=NULL;	//If set, GsDiff appends here instead of printing.
 
 U0 GsDiffLine(U8 *kind,U8 *prefix,CGsEntry *e)
@@ -1096,6 +1307,7 @@ U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
   h->root.addr=16;
   MemCpy(h->root.hash,hdr->hash,32);
   h->policy=policy;
+  h->start=16;
   Sha256(h,480,h->check);
   GsBlkWrite(t,h,1,1);
   Free(hdr);

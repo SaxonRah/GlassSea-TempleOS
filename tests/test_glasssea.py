@@ -128,6 +128,54 @@ class Case(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn(b"do not match their hash", r.stdout)
 
+    def fill(self, rounds, size):
+        for i in range(rounds):                               # every round supersedes the last one
+            self.write("Churn.BIN", os.urandom(size))
+            self.run_ok("put", self.vol, os.path.join(self.src, "Churn.BIN"), "Dir/Churn.BIN")
+
+    def test_compact_reclaims_and_keeps_everything(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.fill(5, 200000)
+        self.run_ok("snap", self.vol, "two")
+        before = self.state()
+        listing = self.run_ok("ls", self.vol, "-r")
+        self.run_ok("compact", self.vol)
+        after = self.state()
+        self.assertLess(after.live_blocks(), before.live_blocks() // 2)
+        self.assertEqual(after.root[2], before.root[2])           # same contents, same hashes
+        self.assertEqual(after.commit[2], before.commit[2])
+        self.assertNotEqual(after.root[0], before.root[0])        # at new addresses
+        self.assertEqual(self.run_ok("ls", self.vol, "-r").split()[4::5], listing.split()[4::5])
+        self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC", "--at", "one"), b'"Hello\\n";\n')
+        self.assertIn(" 0 unreachable", self.healthy())
+
+    def test_compact_keep_forgets_old_snapshots(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.fill(3, 200000)
+        self.run_ok("snap", self.vol, "two")
+        newest = self.state().commit[2]
+        self.run_ok("compact", self.vol, "--keep", "1")
+        self.assertEqual(self.state().commit[2], newest)          # the kept snapshot keeps its hash
+        log = self.run_ok("log", self.vol).decode()
+        self.assertIn("two", log)
+        self.assertNotIn("one", log)
+        self.assertIn(" 0 unreachable", self.healthy())
+
+    def test_log_wraps_round_the_end(self):
+        wrapped = False
+        for i in range(12):                                       # 8 MB volume, ~1.2 MB of churn a round
+            self.fill(3, 400000)
+            wrapped = wrapped or bool(self.state().wrap)
+            self.healthy()
+            self.run_ok("compact", self.vol, "--keep", "0")
+            wrapped = wrapped or bool(self.state().wrap)
+            self.healthy()
+            with open(os.path.join(self.src, "Churn.BIN"), "rb") as f:
+                self.assertEqual(self.run_ok("cat", self.vol, "Dir/Churn.BIN"), f.read())
+        self.assertTrue(wrapped, "the log never went round the end of the volume")
+
     def test_volume_full(self):
         self.write("Huge.BIN", os.urandom(9 << 20))
         r = self.run_gs("put", self.vol, os.path.join(self.src, "Huge.BIN"), "Huge.BIN")

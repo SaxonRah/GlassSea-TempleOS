@@ -78,7 +78,8 @@ public Bool GsOsInst(U8 drv_let='D')
     In("\nB\n0x20000\nC\np%d\nTp%d\n\n\n\n",ata_drv->num,atapi_drv->num);
   else
     In("\nB\n0x20000\nC\np%d\n\n\n\n",ata_drv->num);
-  BootHDIns(drv_let);
+  if (!GsKernelIns(drv_let))	//BootHDIns() plus the GlassSea boot code
+    return FALSE;
   LinkedLstDel(head);
   Cd("C:/Home");
   GsPolicySet(v,v->policy|GS_POLICY_ON_BOOT);

@@ -12,6 +12,7 @@
   glasssea.py rollback VOL REF           make REF's contents current again
   glasssea.py diff VOL REF_A [REF_B]     what changed from A to B (B defaults to head)
   glasssea.py policy VOL [manual|every-write]
+  glasssea.py compact VOL [--keep N]     reclaim space; --keep N forgets all but the newest N snapshots
   glasssea.py check VOL                  verify every object and every pointer
   glasssea.py info  VOL
 
@@ -90,7 +91,9 @@ class Volume:
         slots = [s for s in (self._slot(1), self._slot(2)) if s]
         if not slots:
             die("both head slots are damaged; the volume cannot be mounted")
-        self.slot, self.seq, self.tail, self.root, self.commit, self.policy = max(slots, key=lambda s: s[1])
+        (self.slot, self.seq, self.tail, self.root, self.commit, self.policy,
+         self.start, self.wrap) = max(slots, key=lambda s: s[1])
+        self.start = self.start or self.log_start          # volumes written before the log could wrap
         self.new_seq = self.seq + 1
 
     # ---- raw access
@@ -103,14 +106,14 @@ class Volume:
         if b[:8] != b"GSHEAD\0\0" or sha(b[:480]) != b[480:]:
             return None
         seq, tail = struct.unpack_from("<qq", b, 8)
-        return blk, seq, tail, PTR.unpack_from(b, 24), PTR.unpack_from(b, 72), struct.unpack_from("<q", b, 120)[0]
+        return (blk, seq, tail, PTR.unpack_from(b, 24), PTR.unpack_from(b, 72)) + struct.unpack_from("<qqq", b, 120)
 
     def write_head(self):
         """Objects first, head last: flush the log, then write the slot not in use."""
         self.f.flush()
         os.fsync(self.f.fileno())
         b = (b"GSHEAD\0\0" + struct.pack("<qq", self.new_seq, self.tail) + PTR.pack(*self.root)
-             + PTR.pack(*self.commit) + struct.pack("<q", self.policy)).ljust(480, b"\0")
+             + PTR.pack(*self.commit) + struct.pack("<qqq", self.policy, self.start, self.wrap)).ljust(480, b"\0")
         self.slot = 2 if self.slot == 1 else 1
         self.f.seek(self.slot * BLK)
         self.f.write(b + sha(b))
@@ -121,7 +124,14 @@ class Volume:
     # ---- objects
     def append(self, kind, payload, hash):
         n = (len(payload) + BLK - 1) // BLK
-        if self.tail + 1 + n > self.blocks:
+        # The live log runs from start to tail, going round the end of the volume
+        # at most once (wrap marks where). Free space is whatever is not in it.
+        if self.tail >= self.start and not self.wrap:
+            if self.tail + 1 + n > self.blocks:
+                if self.log_start + 1 + n > self.start:
+                    die("volume full")
+                self.wrap, self.tail = self.tail, self.log_start
+        elif self.tail + 1 + n > self.start:
             die("volume full")
         hdr = b"GSOBJECT" + struct.pack("<qqq", kind, len(payload), self.new_seq) + hash
         self.f.seek(self.tail * BLK)
@@ -182,6 +192,12 @@ class Volume:
             c = self.read_commit(p)
             yield c
             p = c["parent"]
+
+    def live_blocks(self):
+        """Blocks between the start and the end of the log."""
+        if self.wrap:
+            return (self.wrap - self.start) + (self.tail - self.log_start)
+        return self.tail - self.start
 
     # ---- paths
     def lookup(self, root, path):
@@ -253,6 +269,53 @@ class Volume:
                 yield from self.walk(e.ptr, prefix + e.name + "/")
 
 
+def compact(v, keep=None):
+    """Copy everything still reachable to the free end of the log, then let go of
+    the old copies with one head write. keep=N forgets snapshots older than the
+    newest N. Hashes do not change: they never covered addresses."""
+    rec = v._read(3, 1)
+    if rec[:6] == b"GSBOOT" and sha(rec[:480]) == rec[480:]:
+        die("this volume boots TempleOS; compact it from inside TempleOS (GsCompactDrv) so the boot code is updated")
+    memo, first = {}, [None]
+
+    def put(kind, payload, h):
+        ptr = v.append(kind, payload, h)
+        if first[0] is None:
+            first[0] = ptr[0]
+        return ptr
+
+    def copy_tree(ptr):
+        if ptr[0] not in memo:
+            entries = v.tree(ptr)
+            for e in entries:
+                e.addr = (copy_tree(e.ptr) if e.is_dir else copy_blob(e.ptr))[0]
+            memo[ptr[0]] = put(TREE, tree_bytes(entries), ptr[2])
+        return memo[ptr[0]]
+
+    def copy_blob(ptr):
+        if ptr[0] not in memo:
+            memo[ptr[0]] = put(BLOB, v.load(ptr, BLOB), ptr[2])
+        return memo[ptr[0]]
+
+    chain = list(v.commits())                               # newest first
+    if keep is not None:
+        chain = chain[:keep]
+    new_root = copy_tree(v.root)
+    parent = None
+    for c in reversed(chain):                               # oldest kept first
+        root = copy_tree(c["root"])
+        if parent is None:                                  # history before this one is dropped: keep
+            parent = (0,) + tuple(c["parent"][1:])          # its hash, so this commit's hash holds
+        args = (root, parent, c["tm"], c["date"], c["flags"], c["name"])
+        parent = memo[c["ptr"][0]] = put(COMMIT, commit_bytes(*args), c["ptr"][2])
+    v.root = new_root
+    v.commit = memo[v.commit[0]] if chain else NULL
+    v.start = first[0] if first[0] is not None else v.tail
+    if v.start < v.tail:
+        v.wrap = 0                                          # the copies do not go round the end, so nothing does now
+    v.write_head()
+
+
 def split(path):
     return [p for p in path.replace("\\", "/").split("/") if p]
 
@@ -287,7 +350,7 @@ def mkfs(path, size, policy):
         f.seek(LOG_START * BLK)
         f.write((hdr + sha(hdr)).ljust(BLK, b"\0"))
         head = (b"GSHEAD\0\0" + struct.pack("<qq", 1, LOG_START + 1) + PTR.pack(LOG_START, 0, root_hash)
-                + PTR.pack(*NULL) + struct.pack("<q", policy)).ljust(480, b"\0")
+                + PTR.pack(*NULL) + struct.pack("<qqq", policy, LOG_START, 0)).ljust(480, b"\0")
         f.seek(1 * BLK)
         f.write(head + sha(head))
     print(f"{path}: {blocks * BLK >> 20} MB GlassSea volume")
@@ -449,8 +512,14 @@ def diff(v, a_ptr, b_ptr, prefix=""):
 
 def check(v, quiet=False):
     """Verify the whole volume. Returns a list of problems (empty = healthy)."""
-    errs, objs, addr = [], {}, v.log_start
-    while addr < v.tail:                                    # 1. walk the log by headers
+    errs, objs, addr, used = [], {}, v.start, 0
+    while addr != v.tail:                                   # 1. walk the log by headers
+        if v.wrap and addr == v.wrap:                       #    (it may go round the end once)
+            addr = v.log_start
+            continue
+        if addr >= v.blocks or len(objs) > v.blocks:
+            errs.append("the log does not lead from its start to its end")
+            break
         try:
             kind, size, seq, h = v.header(addr)
         except Corrupt as e:
@@ -466,8 +535,7 @@ def check(v, quiet=False):
             errs.append(f"block {addr}: {e}")
         objs[addr] = (kind, size, h)
         addr += 1 + (size + BLK - 1) // BLK
-    if addr != v.tail and not errs:
-        errs.append(f"log ends at block {addr} but the head says {v.tail}")
+        used += 1 + (size + BLK - 1) // BLK
 
     seen = set()
 
@@ -489,7 +557,7 @@ def check(v, quiet=False):
             d = v._read(ptr[0] + 1, 1)
             reach(PTR.unpack_from(d, 0), TREE, f"{what} root /")
             parent = PTR.unpack_from(d, 48)
-            if parent[0]:
+            if parent[0]:                                   # address 0 with a hash: older history was dropped
                 reach(parent, COMMIT, "snapshot")
 
     reach(v.root, TREE, "/")
@@ -499,7 +567,7 @@ def check(v, quiet=False):
         kinds = [k for k, _, _ in objs.values()]
         print(f"{len(objs)} objects ({kinds.count(BLOB)} files, {kinds.count(TREE)} directories, "
               f"{kinds.count(COMMIT)} snapshots), {len(objs) - len(seen)} unreachable")
-        print(f"{(v.tail * BLK) >> 10} KB used of {(v.blocks * BLK) >> 10} KB; head seq {v.seq} in slot "
+        print(f"{(used + v.log_start) * BLK >> 10} KB used of {(v.blocks * BLK) >> 10} KB; head seq {v.seq} in slot "
               f"{'A' if v.slot == 1 else 'B'}")
         for e in errs:
             print("ERROR:", e)
@@ -536,11 +604,12 @@ def main():
     cmd("diff", "ref_a", "?ref_b")
     cmd("policy", "?value")
     cmd("check")
+    cmd("compact").add_argument("--keep", type=int)
     cmd("info")
     a = p.parse_args()
     if a.c == "mkfs":
         return mkfs(a.vol, parse_size(a.size), parse_policy(a.policy))
-    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy"))
+    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact"))
     try:
         if a.c == "ls":
             a.path = a.path or "/"
@@ -554,10 +623,14 @@ def main():
                 v.policy = (v.policy & ~P_EVERY_WRITE) | parse_policy(a.value)
                 v.write_head()
             print("every-write" if v.policy & P_EVERY_WRITE else "manual")
+        elif a.c == "compact":
+            before = v.live_blocks()
+            compact(v, a.keep)
+            print(f"{before * BLK >> 10} KB -> {v.live_blocks() * BLK >> 10} KB in use")
         elif a.c == "check":
             sys.exit(1 if check(v) else 0)
         elif a.c == "info":
-            print(f"{v.blocks * BLK >> 20} MB, {v.tail * BLK >> 10} KB used, head seq {v.seq}, "
+            print(f"{v.blocks * BLK >> 20} MB, {v.live_blocks() * BLK >> 10} KB in the log, head seq {v.seq}, "
                   f"policy {'every-write' if v.policy & P_EVERY_WRITE else 'manual'}, root {v.root[2].hex()[:12]}")
         else:
             globals()["cmd_" + a.c](v, a)

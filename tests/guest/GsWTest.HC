@@ -99,6 +99,41 @@ U0 GwTestMain()
     GsClose(v);
   }
 
+  if (v=GsFmt("C:/Home/GsC.BIN.C",4096)) {//Churn, then reclaim the space.
+    for (i=0;i<30;i++) {
+      big[0]=i;
+      GsFileWrite(v,"/Dir/Churn.BIN",big,20000);
+    }
+    GsFileWrite(v,"/Keep.TXT","keep",4);
+    GsSnap(v,"a");
+    for (i=30;i<40;i++) {
+      big[0]=i;
+      GsFileWrite(v,"/Dir/Churn.BIN",big,20000);
+    }
+    GsSnap(v,"b");
+    size=GsLive(v);
+    r1=GsCompact(v);
+    gw_o+=StrLen(StrPrint(gw_o,"COMPACT %d %d\n",r1,GsLive(v)*3<size));
+    seq=0;
+    for (i=0;i<10;i++) {//A 2 MB volume and 600 KB a round: the log must go round
+      big[0]=100+i;
+      GsFileWrite(v,"/Dir/Churn.BIN",big,70000);
+      big[1]=i;
+      GsFileWrite(v,"/Dir/Churn.BIN",big,70000);
+      GsFileWrite(v,"/Dir/Other.BIN",big,60000);
+      if (v->wrap)
+	seq++;
+      r1=GsCompact(v,1);
+      if (v->wrap)
+	seq++;
+    }
+    big[1]=(1*13)&0xFF;
+    gw_o+=StrLen(StrPrint(gw_o,"WRAPPED %d %d\n",seq>0,r1));
+    GwReport("C",v);
+    GsClose(v);
+    big[0]=0;
+  }
+
   Copy("T:/Gs.BIN","C:/Home/GsH.BIN.C");	//A volume made on the host.
   if (v=GsOpen("C:/Home/GsH.BIN.C",TRUE)) {
     GsFileWrite(v,"/Guest.TXT","from guest",10);

@@ -102,7 +102,9 @@ does *not* hold the current head.
 | 24     | 48   | `root`   | Pointer to the current root directory             |
 | 72     | 48   | `commit` | Pointer to the newest snapshot (null if none)     |
 | 120    | 8    | `policy` | Snapshot policy bits (section 7)                  |
-| 128    | 352  | reserved | Boot fallback table lives here later (section 10) |
+| 128    | 8    | `start`  | First block of the log (0 means 16; section 9)    |
+| 136    | 8    | `wrap`   | Where the log goes round the end, or 0 (section 9) |
+| 144    | 336  | reserved |                                                   |
 | 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
 
 **Mounting:** read both slots, discard any whose `check` is wrong, and use the
@@ -257,18 +259,58 @@ write.
 
 Nothing is ever freed in place. Each file write costs the blob plus one new
 tree per directory level, so a volume fills faster than its visible contents
-suggest. Version 1 reports "volume full" when `tail` reaches `blocks`.
+suggest. Space comes back through compaction.
 
-**Checking** walks the log from block 16 by headers, verifies every header and
-payload hash, then walks from the head and from every commit to confirm that
-each pointer lands on an object with the right hash.
+### The log is a ring
 
-**Compaction** (later) creates a fresh volume and copies into it only the
-objects reachable from the head and the commits being kept. Because hashes do
-not depend on addresses, every hash survives the copy unchanged.
+The log occupies the blocks from the head's `start` up to `tail`. When an
+object does not fit before the end of the volume, the log continues at block
+16: the head's `wrap` then holds the block where the far part ends, and the
+log is `start`..`wrap` followed by 16..`tail`. An object is never split
+across the end. `wrap` is 0 when the log does not go round, and it can go
+round at most once: free space is exactly the blocks not in the log, and an
+append that would run into `start` fails with "volume full".
 
-**Recovery** (later): if both head slots are lost, scan the log for the commit
-or root tree with the highest `seq` and rebuild a head from it.
+A volume written before this section existed has `start` 0, which means 16.
+
+### Compaction
+
+Compaction copies every object that can still be reached to the free end of
+the log, children before parents so each copy can carry its children's new
+addresses, and then writes one head: the new root and commit pointers, the
+new `tail`, and `start` moved up to the first copy. That single write lets go
+of every old object at once. Until it happens nothing has changed, so an
+interrupted compaction costs nothing.
+
+Reachable means: from the head's `root`; from every commit on the chain
+starting at the head's `commit`; and, on a boot volume, from the roots in the
+boot record.
+
+No hash changes, because hashes never covered addresses. A copied tree is the
+same bytes with different `addr` fields; a copied commit likewise.
+
+**Forgetting history.** Compaction may keep only the newest N commits. The
+oldest one kept is copied with its `parent` address set to 0 but the parent's
+hash left in place. Its own hash is therefore unchanged, and so is every newer
+commit's. A parent pointer with address 0 and a non-zero hash means "there was
+more history; it has been dropped".
+
+Compaction needs free space for one copy of everything kept.
+
+After compacting a boot volume, the boot record is rewritten with the new
+addresses of its roots and the boot code is pointed at the kernel file's new
+place. Both happen after the head write; until then they refer to the old
+copies, which stay intact until the log has gone all the way round.
+
+### Checking
+
+Checking walks the log from `start` to `tail` by headers (going round at
+`wrap`), verifies every header and payload hash, then walks from the head and
+from every commit to confirm that each pointer lands on an object with the
+right hash.
+
+**Recovery** (not implemented): if both head slots are lost, scan for the
+commit or root tree with the highest `seq` and rebuild a head from it.
 
 ## 10. Booting
 
@@ -330,7 +372,40 @@ ability to fall back once.
 
 The kernel that makes this decision is itself loaded from the address in the
 boot block, so the record cannot protect against a kernel that does not
-start. Doing that would need the same decision in the boot block's own code.
+start. That is the job of the kernel table.
+
+### Kernel table (block 4)
+
+Read and written by the boot block's own code, in 16-bit real mode, before
+any kernel is loaded. It has no checksum: that code cannot compute one.
+
+| Offset | Size | Field      | Meaning                                          |
+|-------:|-----:|------------|--------------------------------------------------|
+| 0      | 4    | `magic`    | `"GSKT"` (the boot code checks the first two bytes) |
+| 4      | 2    | `state`    | 0 = the last boot finished; 1 = a boot has started with the current kernel; 2 = this boot is using the last good kernel |
+| 6      | 2    | reserved   |                                                  |
+| 8      | 8    | `good_blk` | Disk block where the last kernel that booted starts |
+| 16     | 8    | `good_cnt` | Its length in blocks; 0 = none known             |
+
+`good_blk` is an absolute disk address, like the kernel address patched into
+the boot code, because that is all 16-bit code can use. The kernel it names
+is a blob's payload; the blob may no longer be in any directory, so
+compaction treats it as one more thing to keep.
+
+The protocol:
+
+1. **Boot code.** Read the table. If `magic` matches, `state` is not 0 and
+   `good_cnt` is not 0, the kernel tried last never reported success: set
+   `state` to 2 and load `good_cnt` blocks from `good_blk`. Otherwise set
+   `state` to 1 and load the current kernel, whose address is patched into
+   the boot code itself. In both cases write the table back first.
+2. **Driver, when start-up has finished.** If `state` is 2, write the good
+   kernel's bytes back as the kernel file, keeping the failed state as a
+   snapshot. Then point the boot code at the kernel file, set `good_blk` and
+   `good_cnt` to it, and set `state` to 0.
+
+The verified hash of the good kernel is checked in step 2, when the driver
+reads it back, not in step 1.
 
 ## 11. Decisions
 
@@ -356,8 +431,7 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-All five stages are done, with one limit on the last (the fall-back cannot
-protect against a kernel that does not start): a volume can live in a file on `C:` or fill a disk
+All five stages are done: a volume can live in a file on `C:` or fill a disk
 partition, and moving between the two is a block-for-block copy that leaves
 every hash unchanged. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel

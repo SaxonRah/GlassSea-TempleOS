@@ -139,6 +139,21 @@ Things to know:
 - After editing the library, `Adam("#include \"C:/GlassSea/GsLoad\"");` loads
   the new code without a reboot. Mounted drives are handed over to it.
 
+### Reclaiming space
+
+A GlassSea volume only grows until it is compacted. Compaction copies
+everything still reachable to the free end of the log and then releases all
+the old copies with one write, so it is safe to interrupt.
+
+    GsCompactDrv('Q');        // keep every snapshot; drop what nothing refers to
+    GsCompactDrv('Q',5);      // also forget all but the newest 5 snapshots
+    GsCompactDrv('D');        // works on the drive TempleOS booted from, too
+
+On the host: `python glasssea.py compact gs.img [--keep N]`. How much comes
+back depends on history: every snapshot keeps its files alive, so a volume
+with the snapshot-on-every-write policy shrinks only when old snapshots are
+forgotten.
+
 ### GlassSea on a real partition
 
     python gs_partition.py
@@ -208,19 +223,31 @@ back, with a diff of what broke it. Nothing is lost;
 `GsRollback(GsVol('D'),"failed boot");` returns to the broken state to fix it
 properly. `python tests/boot_test.py` does exactly this as a test.
 
+#### When a new kernel does not start
+
+The kernel is covered too, one level down. The first block of the GlassSea
+partition holds GlassSea's own version of TempleOS's boot code
+(`GlassSea/GsBootHD.HC`). Before loading the kernel it notes on disk that a
+boot has started; if the previous boot never finished, it loads the last
+kernel that did. When start-up then completes, the driver puts that kernel
+back as `/Kernel.BIN.C`, keeps the one that failed in a snapshot called
+`failed kernel`, and opens a window saying so.
+
+To rebuild the kernel on the GlassSea drive, use `GsKernelIns('D');` where you
+would use `BootHDIns('D');`. It does the same and then puts the GlassSea boot
+code back. (If you do use `BootHDIns`, the next successful boot reinstalls
+it, but that one boot is unprotected.)
+
 With the "snapshot on boot" policy, which the installer turns on for the boot
 volume, each good boot whose files differ from the previous good boot is also
 kept as a snapshot called `booted`.
 
 Limits:
 
-- The check happens in the kernel, so it covers everything the kernel loads
-  afterwards (the compiler binary and all the source compiled at boot), but
-  not the kernel itself. A rebuilt kernel that does not start still means
-  choosing drive C.
 - Turning the machine off in the middle of a good boot looks the same as a
-  failed one. The next boot falls back, and anything changed since the last
-  good boot ends up in the `failed boot` snapshot, from where it can be
+  failed one: see below.
+- When that happens the next boot falls back, and anything changed since the
+  last good boot ends up in the `failed boot` snapshot, from where it can be
   brought back.
 - The GlassSea system carries its own copy of the driver in `D:/GlassSea`.
   Drive Q's volume file still lives on `C:`.
