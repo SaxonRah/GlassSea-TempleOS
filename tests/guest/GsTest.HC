@@ -58,6 +58,22 @@ U0 GsTestText(CGsVol *v,U8 *path)
     gs_o+=StrLen(StrPrint(gs_o,"ERROR read %s\n",path));
 }
 
+U0 GsTestNotes(CGsVol *v)
+{//The note of every snapshot, newest first.
+  CGsPtr p;
+  CGsCommit *c;
+  U8 *sep="";
+  gs_o+=StrLen(StrPrint(gs_o,"NOTES "));
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  while (p.addr && (c=GsLoad(v,&p,GS_COMMIT))) {
+    gs_o+=StrLen(StrPrint(gs_o,"%s%s",sep,c->note));
+    sep="|";
+    MemCpy(&p,&c->parent,sizeof(CGsPtr));
+    Free(c);
+  }
+  gs_o+=StrLen(StrPrint(gs_o,"\n"));
+}
+
 U0 GsTestMain()
 {
   CGsVol *v;
@@ -75,6 +91,7 @@ U0 GsTestMain()
   Free(pat);
   if (v=GsOpen("T:/Gs.BIN")) {
     gs_o+=StrLen(StrPrint(gs_o,"HEAD %d %d %s\n",v->seq,v->tail,Sha256Hex(v->root.hash,hex)));
+    GsTestNotes(v);
     GsTestWalk(v,&v->root,"");
     GsTestText(v,"/Hello.HC");
     GsTestText(v,"Sub/Note.TXT");

@@ -109,6 +109,7 @@ def part_read(args, run_id, work, vol, files):
                         ("pat64", pat[:64]), ("pat1000", pat)):
         want.append(f"SHA {label} {hashlib.sha256(data).hexdigest()}")
     want.append(f"HEAD {v.seq} {v.tail} {v.root[2].hex()}")
+    want.append("NOTES " + "|".join(c["note"] for c in v.commits()))
     for path, e in v.walk(v.root):
         want.append(f"D {path} {e.hash.hex()}" if e.is_dir else f"F {path} {e.size} {e.hash.hex()}")
     for path in ("/Hello.HC", "Sub/Note.TXT", "/Sub/Packed.TXT.Z", "/Empty.TXT"):
@@ -150,6 +151,7 @@ def part_write(args, run_id, work):
     v = gs.Volume(w)
     expect("W head", fact.get("W"), f"{v.seq} {v.tail} {v.root[2].hex()}")
     expect("W snapshots", [c["name"] for c in v.commits()], ["", "", "two", "one"])
+    expect("W snapshot notes", [c["note"] for c in v.commits()], ["", "", "why two: Sub2 and New", ""])
     expect("W policy", v.policy, 0)
     v.f.close()
     expect("W files at head", names(w), ["A.TXT", "Dir/", "Dir/Big.BIN", "Dir/Sub/", "Dir/Sub/B.HC",
@@ -191,6 +193,8 @@ def part_write(args, run_id, work):
     v = gs.Volume(c)
     expect("C head", fact.get("C"), f"{v.seq} {v.tail} {v.root[2].hex()}")
     expect("compact: kept snapshots", [x["name"] for x in v.commits()], ["b"])
+    expect("compact: the snapshot's note came through", [x["note"] for x in v.commits()],
+           ["kept through every compaction"])
     v.f.close()
     expect("compact: reclaimed more than two thirds", fact.get("COMPACT"), "1 1")
     expect("compact: the log went round the end of the volume", fact.get("WRAPPED"), "1 1")
@@ -337,7 +341,7 @@ def main():
     tool("glasssea.py", "put", vol, src, "/")
     if args.tree:
         tool("glasssea.py", "put", vol, args.tree, "Tree")
-    tool("glasssea.py", "snap", vol, "second")
+    tool("glasssea.py", "snap", vol, "second", "--note", "made on the host: the whole test tree")
 
     v = gs.Volume(vol)                                    # damaged copies, for GsCheck
     big, note, sub = (v.lookup(v.root, p).addr for p in ("Sub/Deep/Big.BIN", "Sub/Note.TXT", "Sub"))

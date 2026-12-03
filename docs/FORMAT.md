@@ -184,9 +184,14 @@ A commit is a named snapshot. The payload is one block:
 | 96     | 8    | `datetime` | `CDate`                                         |
 | 104    | 8    | `flags`    | Bit 0: made automatically                       |
 | 112    | 144  | `name`     | Zero-terminated label, free text                |
-| 256    | 256  | reserved   |                                                 |
+| 256    | 256  | `note`     | Zero-terminated text on what the snapshot is for |
 
-Hash: SHA-256 of the payload with both `addr` fields set to zero.
+Hash: SHA-256 of the payload with both `addr` fields set to zero. The name
+and the note are therefore part of what the hash covers.
+
+`note` was reserved, and zero, before notes existed. A commit written then
+reads as one with an empty note, and code from then reads newer commits
+correctly, ignoring the note.
 
 Commits form a chain through `parent`, newest first, starting from the head's
 `commit` pointer.

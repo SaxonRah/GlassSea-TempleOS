@@ -55,7 +55,8 @@ class CGsCommit
   CGsPtr root,parent;
   CDate	datetime;
   I64	flags;
-  U8	name[144],reserved[256];
+  U8	name[144],
+	note[256];	//Empty on volumes written before notes existed
 };
 
 class CGsDirty
@@ -86,7 +87,7 @@ class CGsVol
   CGsPtr b_root,b_commit;
 };
 
-extern Bool GsFlush(CGsVol *v,U8 *label=NULL);
+extern Bool GsFlush(CGsVol *v,U8 *label=NULL,U8 *note=NULL);
 
 Bool GsBlkRead(CGsVol *v,U8 *buf,I64 blk,I64 cnt)
 {//All volume I/O goes through these two. blk counts from the volume start.
@@ -472,6 +473,8 @@ public U0 GsLog(CGsVol *v)
     Sha256Hex(p.hash,hex);
     hex[12]=0;
     "%s %D %T %s\n",hex,c->datetime,c->datetime,c->name;
+    if (*c->note)
+      "	     %s\n",c->note;
     MemCpy(&p,&c->parent,sizeof(CGsPtr));
     Free(c);
   }
@@ -547,7 +550,7 @@ U0 GsHeadWrite(CGsVol *v)
   Free(h);
 }
 
-Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto)
+Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto,U8 *note=NULL)
 {//Snapshot the current root. Moves v->commit; the caller writes the head.
   CGsCommit *c=CAlloc(512);
   U8 sum[32];
@@ -559,6 +562,8 @@ Bool GsCommitAppend(CGsVol *v,U8 *name,Bool is_auto)
     c->flags=GS_COMMIT_AUTO;
   if (name)
     MemCpy(c->name,name,MinI64(StrLen(name),143));
+  if (note)
+    MemCpy(c->note,note,MinI64(StrLen(note),255));
   GsHash(GS_COMMIT,c,512,sum);
   res=GsAppend(v,GS_COMMIT,c,512,sum,&v->commit);
   Free(c);
@@ -800,7 +805,7 @@ I64 GsDepth(U8 *norm)
   return res;
 }
 
-Bool GsFlush(CGsVol *v,U8 *label=NULL)
+Bool GsFlush(CGsVol *v,U8 *label=NULL,U8 *note=NULL)
 {//Write every changed directory once, deepest first, then the head.
 //With a label, also take a snapshot.
   CGsDirty *d,*best,*pd;
@@ -845,7 +850,7 @@ Bool GsFlush(CGsVol *v,U8 *label=NULL)
     return TRUE;	//Nothing changed, nothing written
   MemCpy(&v->root,&new_root,sizeof(CGsPtr));
   if (label)
-    ok=GsCommitAppend(v,label,FALSE);
+    ok=GsCommitAppend(v,label,FALSE,note);
   else if (v->policy&GS_POLICY_EVERY_WRITE)
     ok=GsCommitAppend(v,"",TRUE);
   if (!ok) {
@@ -950,13 +955,15 @@ public Bool GsMkDir(CGsVol *v,U8 *path)
   return ok;
 }
 
-public Bool GsSnap(CGsVol *v,U8 *name)
-{//Take a named snapshot of the current files, pending ones included.
+public Bool GsSnap(CGsVol *v,U8 *name,U8 *note=NULL)
+{//Take a named snapshot of the current files, pending ones included. The
+//note is a line or two (up to 255 characters) on what the snapshot is for;
+//GsLog() and GsBrowse() show it.
   if (!v->writable)
     return FALSE;
   if (!v->batch)
     GsBatchSave(v);
-  return GsFlush(v,name);
+  return GsFlush(v,name,note);
 }
 
 public U0 GsPolicySet(CGsVol *v,I64 policy)

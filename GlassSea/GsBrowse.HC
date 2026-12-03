@@ -98,12 +98,15 @@ public I64 GsBrowse(U8 drv_let=0)
 {//Every snapshot of a drive, newest first, with links. Returns how many.
   CGsVol *v;
   CGsEntry *e;
+  CGsCommit *c;
+  CGsPtr p;
   I64 i,n=0;
   if (!(drv_let=GsBrowseLet(drv_let)))
     return 0;
   v=GsVol(drv_let);
   GsSync(v);
   e=GsSnapList(v,&n);
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
   "$$PURPLE$$History of drive %C$$FG$$\n"
 	"Click a word in brackets.\n"
 	"ESC closes what it opens.\n\n"
@@ -122,6 +125,13 @@ public I64 GsBrowse(U8 drv_let=0)
 	    drv_let,e[i+1].name,e[i].name;
     "$$MA-X+PU,\"[roll back]\",LM=\"GsBrowseBack(%d,\\\"%s\\\");View;\\n\"$$\n",
 	  drv_let,e[i].name;
+    if (p.addr && (c=GsLoad(v,&p,GS_COMMIT))) {//Same order as the list
+      if (*c->note)
+	"  %s\n",c->note;
+      MemCpy(&p,&c->parent,sizeof(CGsPtr));
+      Free(c);
+    } else
+      p.addr=0;
   }
   Free(e);
   return n;

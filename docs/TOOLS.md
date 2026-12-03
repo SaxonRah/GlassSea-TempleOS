@@ -50,7 +50,7 @@ in a file, with no VM involved.
 
     python glasssea.py mkfs gs.img --size 256M
     python glasssea.py put  gs.img src /              # import a folder
-    python glasssea.py snap gs.img "stock 5.03"
+    python glasssea.py snap gs.img "stock 5.03" --note "as it came off the disc"
     python glasssea.py put  gs.img Fixed.HC Kernel/KMain.HC
     python glasssea.py diff gs.img "stock 5.03"       # M Kernel/KMain.HC
     python glasssea.py rollback gs.img "stock 5.03"
