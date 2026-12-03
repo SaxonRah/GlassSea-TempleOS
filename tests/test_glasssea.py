@@ -150,6 +150,27 @@ class Case(unittest.TestCase):
         self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC", "--at", "one"), b'"Hello\\n";\n')
         self.assertIn(" 0 unreachable", self.healthy())
 
+    def test_snapshot_notes(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "plain")
+        self.run_ok("snap", self.vol, "noted", "--note", "why this one exists")
+        self.assertIn("why this one exists", self.run_ok("log", self.vol).decode())
+        self.assertEqual(self.notes(), ["why this one exists", ""])
+        before = self.state().commit
+        self.fill(3, 100000)
+        self.run_ok("compact", self.vol)                   # copies commits: the note must come along
+        self.assertEqual(self.notes(), ["why this one exists", ""])
+        self.assertEqual(self.state().commit[2], before[2])
+        self.healthy()
+        self.poke((self.state().commit[0] + 1) * 512 + 256, b"W")   # the note is covered by the snapshot's hash
+        self.assertIn("contents do not match their hash", self.run_gs("check", self.vol).stdout.decode())
+
+    def notes(self):
+        v = gs.Volume(self.vol)
+        out = [c["note"] for c in v.commits()]
+        v.f.close()
+        return out
+
     def test_compact_keep_forgets_old_snapshots(self):
         self.run_ok("put", self.vol, self.src, "/")
         self.run_ok("snap", self.vol, "one")

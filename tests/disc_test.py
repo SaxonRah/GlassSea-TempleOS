@@ -197,7 +197,7 @@ def recovery():
     print("7. added a function to the kernel source, rebuilt with GsKernel, rebooted: the new kernel is running")
 
     guest('U0 GsT2() {U8 *ks=FileRead("C:/Kernel/KMain.HC.Z"),*kp=StrFind("adam_task=Fs;",ks),*kn;'
-          'GsSnap(GsVol(\'C\'),"before I break it");*kp=0;kn=MStrPrint("%swhile (TRUE);a%s",ks,kp+1);'
+          'GsSnap(GsVol(\'C\'),"before I break it","about to make KMain hang");*kp=0;kn=MStrPrint("%swhile (TRUE);a%s",ks,kp+1);'
           'FileWrite("C:/Kernel/KMain.HC.Z",kn,StrLen(kn));if (GsKernel) @DONE@} GsT2;',
           "rebuilding the broken kernel did not finish", 300)
     q = vm.Qmp()
@@ -216,6 +216,8 @@ def recovery():
     log = tool("glasssea.py", "log", d).stdout.decode()
     if "failed kernel" not in log or "before I break it" not in log:
         fail("a snapshot is missing")
+    if "about to make KMain hang" not in log:
+        fail("the snapshot's note is missing")
     report = tool("glasssea.py", "cat", d, "Tmp/GsKernel.TXT", check=False).stdout.decode(errors="replace")
     if "M Kernel/KMain.HC.Z" not in report:
         fail(f"the kernel fall-back report does not name the changed source file:\n{report}")

@@ -7,7 +7,7 @@
   glasssea.py ls   VOL [PATH] [-r] [--at REF]
   glasssea.py cat  VOL PATH [--at REF] [--raw]
   glasssea.py get  VOL PATH DEST [--at REF] [--raw]
-  glasssea.py snap VOL NAME              take a named snapshot
+  glasssea.py snap VOL NAME [--note TEXT]   take a named snapshot, with a line on what it is for
   glasssea.py log  VOL [--all]           list snapshots, newest first
   glasssea.py rollback VOL REF           make REF's contents current again
   glasssea.py diff VOL REF_A [REF_B]     what changed from A to B (B defaults to head)
@@ -73,10 +73,11 @@ def tree_bytes(entries, zero_addr=False):
     return b"".join(e.pack(0 if zero_addr else None) for e in sorted(entries, key=lambda e: e.name.encode("latin-1")))
 
 
-def commit_bytes(root, parent, tm, date, flags, name, zero_addr=False):
+def commit_bytes(root, parent, tm, date, flags, name, note="", zero_addr=False):
     z = (lambda p: (0, p[1], p[2])) if zero_addr else (lambda p: p)
     return (PTR.pack(*z(root)) + PTR.pack(*z(parent)) + struct.pack("<Iiq", tm, date, flags)
-            + name.encode("latin-1")[:143].ljust(144, b"\0")).ljust(BLK, b"\0")
+            + name.encode("latin-1")[:143].ljust(144, b"\0")
+            + note.encode("latin-1")[:255].ljust(256, b"\0"))
 
 
 class Volume:
@@ -187,7 +188,8 @@ class Volume:
         d = self.load(ptr, COMMIT)
         tm, date, flags = struct.unpack_from("<Iiq", d, 96)
         return {"ptr": ptr, "root": PTR.unpack_from(d, 0), "parent": PTR.unpack_from(d, 48), "tm": tm, "date": date,
-                "flags": flags, "name": d[112:256].split(b"\0")[0].decode("latin-1")}
+                "flags": flags, "name": d[112:256].split(b"\0")[0].decode("latin-1"),
+                "note": d[256:512].split(b"\0")[0].decode("latin-1")}
 
     def commits(self):
         p = self.commit
@@ -231,19 +233,19 @@ class Volume:
         new_hash = sha(tree_bytes(entries, zero_addr=True))
         return tree_ptr if tree_ptr and new_hash == tree_ptr[2] else self.put_tree(entries)
 
-    def finish(self, new_root, label=None):
+    def finish(self, new_root, label=None, note=""):
         """Complete a write: move the head, snapshotting first if the policy says so."""
         if new_root[2] == self.root[2] and label is None:
             return False                                   # nothing changed, nothing written
         self.root = new_root
         if label is not None or self.policy & P_EVERY_WRITE:
-            self.snapshot(label or "", auto=label is None, write=False)
+            self.snapshot(label or "", auto=label is None, write=False, note=note)
         self.write_head()
         return True
 
-    def snapshot(self, name, auto=False, write=True):
+    def snapshot(self, name, auto=False, write=True, note=""):
         tm, date = to_cdate(time.time())
-        args = (self.root, self.commit, tm, date, C_AUTO if auto else 0, name)
+        args = (self.root, self.commit, tm, date, C_AUTO if auto else 0, name, note)
         self.commit = self.append(COMMIT, commit_bytes(*args), sha(commit_bytes(*args, zero_addr=True)))
         if write:
             self.write_head()
@@ -309,7 +311,7 @@ def compact(v, keep=None):
         root = copy_tree(c["root"])
         if parent is None:                                  # history before this one is dropped: keep
             parent = (0,) + tuple(c["parent"][1:])          # its hash, so this commit's hash holds
-        args = (root, parent, c["tm"], c["date"], c["flags"], c["name"])
+        args = (root, parent, c["tm"], c["date"], c["flags"], c["name"], c["note"])
         parent = memo[c["ptr"][0]] = put(COMMIT, commit_bytes(*args), c["ptr"][2])
     v.root = new_root
     v.commit = memo[v.commit[0]] if chain else NULL
@@ -488,6 +490,8 @@ def cmd_log(v, a):
         mark = "*" if c["root"][2] == v.root[2] else " "
         print(f"{mark} ~{i:<3} {c['ptr'][2].hex()[:12]} {from_cdate(c['tm'], c['date'])} "
               f"{'(auto) ' if c['flags'] & C_AUTO else ''}{c['name']}")
+        if c["note"]:
+            print(f"         {c['note']}")
 
 
 def find_or_none(v, root, path):
@@ -635,7 +639,7 @@ def main():
     cmd("ls", "?path", at=True).add_argument("-r", action="store_true")
     cmd("cat", "path", at=True, raw=True)
     cmd("get", "path", "dest", at=True, raw=True)
-    cmd("snap", "name")
+    cmd("snap", "name").add_argument("--note", default="")
     cmd("log").add_argument("--all", action="store_true")
     cmd("rollback", "ref")
     cmd("diff", "ref_a", "?ref_b")
@@ -653,7 +657,7 @@ def main():
             a.path = a.path or "/"
             cmd_ls(v, a)
         elif a.c == "snap":
-            v.finish(v.root, label=a.name)
+            v.finish(v.root, label=a.name, note=a.note)
         elif a.c == "diff":
             diff(v, v.resolve(a.ref_a), v.resolve(a.ref_b))
         elif a.c == "policy":

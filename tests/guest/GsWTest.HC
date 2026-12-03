@@ -44,7 +44,7 @@ U0 GwTestMain()
   GsDel(v,"/Dir/Sub/B.HC");
   GsMkDir(v,"/New/Empty");
   GsFileWrite(v,"/Dir/Sub2/C.TXT","c",1);
-  GsSnap(v,"two");
+  GsSnap(v,"two","why two: Sub2 and New");
   gw_o+=StrLen(StrPrint(gw_o,"DIFF\n"));
   gs_diff_out=gw_o;
   GsDiff(v,"one","two");
@@ -110,7 +110,7 @@ U0 GwTestMain()
       big[0]=i;
       GsFileWrite(v,"/Dir/Churn.BIN",big,20000);
     }
-    GsSnap(v,"b");
+    GsSnap(v,"b","kept through every compaction");
     size=GsLive(v);
     r1=GsCompact(v);
     gw_o+=StrLen(StrPrint(gw_o,"COMPACT %d %d\n",r1,GsLive(v)*3<size));

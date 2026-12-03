@@ -44,6 +44,11 @@ commands take the volume, which for drive C is `GsVol('C')`.
 A snapshot is a name for the state of every file at that moment. It costs
 almost nothing: no file is copied.
 
+A snapshot can carry a note, a line or two on what it is for, up to 255
+characters. `GsLog` and `GsBrowse` show it under the snapshot:
+
+    GsSnap(GsVol('C'),"new tick","Trying a 1000 Hz scheduler tick. KMain and Sched only.");
+
 A snapshot is referred to by its name (the newest one, if several share it),
 by `"~N"` for the Nth one back (`"~0"` is the newest), or `"head"` for the
 files as they are now. `GsLog` shows every snapshot, including the unnamed
