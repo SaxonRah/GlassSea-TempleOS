@@ -21,7 +21,7 @@ public Bool GsOsInst(U8 drv_let='D')
 {
   CGsVol *v=GsVol(drv_let);
   CATARep *head=NULL,*ata_drv=NULL,*atapi_drv=NULL;
-  U8 *st;
+  U8 *st,*buf,*p;
   drv_let=ToUpper(drv_let);
   if (!v || !v->pdv) {
     "GsOsInst: %C is not a GlassSea partition\n",drv_let;
@@ -47,6 +47,19 @@ public Bool GsOsInst(U8 drv_let='D')
   st=MStrPrint("%C:/Tmp",drv_let);
   DirMk(st);
   Free(st);
+  st=MStrPrint("%C:/GlassSea",drv_let);	//Its own copy of the driver
+  DirMk(st);
+  Copy("C:/GlassSea/*.HC",st);
+  Free(st);
+  st=MStrPrint("%C:/Home/MakeHome.HC.Z",drv_let);
+  if (buf=FileRead(st)) {//Load the driver from the boot drive, not from C:
+    if (p=StrFind("C:/GlassSea/GsLoad",buf)) {
+      p[0]=':';
+      FileWrite(st,buf,StrLen(buf));
+    }
+    Free(buf);
+  }
+  Free(st);
   if (!GsEnd(v)) {
     "GsOsInst: copying failed; nothing was changed\n";
     return FALSE;
@@ -68,6 +81,7 @@ public Bool GsOsInst(U8 drv_let='D')
   BootHDIns(drv_let);
   LinkedLstDel(head);
   Cd("C:/Home");
+  GsPolicySet(v,v->policy|GS_POLICY_ON_BOOT);
   GsSnap(v,"bootable");
   return TRUE;
 }

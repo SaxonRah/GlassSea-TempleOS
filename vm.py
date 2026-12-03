@@ -205,8 +205,9 @@ def settle(q, quiet, timeout, tol=0.01):
     die(f"screen still changing after {timeout}s")
 
 
-def to_prompt(q, timeout=600, key="1"):
-    """From power-on or reset to the TempleOS command line, hands-free."""
+def pick_drive(q, key="1"):
+    """From power-on or reset: choose an entry in the TempleOS boot loader and
+    wait until TempleOS has switched to graphics mode."""
     tmp = os.path.join(RUN, "boot.ppm")
 
     def frame():
@@ -233,6 +234,18 @@ def to_prompt(q, timeout=600, key="1"):
             break
     else:
         die("TempleOS did not start; is it installed on this disk?")
+
+
+def to_prompt(q, timeout=600, key="1"):
+    """From power-on or reset to the TempleOS command line, hands-free."""
+    tmp = os.path.join(RUN, "boot.ppm")
+
+    def frame():
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            return f.read()
+
+    pick_drive(q, key)
     started = time.time()
     settle(q, 3, timeout)                   # desktop is up and waiting at "Take Tour(y or n)?"
     # TempleOS resets the keyboard while it installs its mouse driver in the
@@ -248,6 +261,8 @@ def to_prompt(q, timeout=600, key="1"):
     else:
         die("TempleOS is not responding to the keyboard")
     settle(q, 2, 120)
+    q.keys(["backspace"])                   # if the "n" landed on a command line instead, take it back
+    time.sleep(1)
 
 
 def main():

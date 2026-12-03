@@ -11,8 +11,8 @@ bootable FAT32 TempleOS: entry 1 in the boot loader. Entry 2 boots GlassSea.
 Steps: reinstall the kernel patch (this step needs the reader built into the
 kernel), save a VM snapshot called "before-boot", copy TempleOS from C: onto
 D: as one batch, rebuild the kernel there and install its boot code, reboot
-choosing drive D, check TempleOS really is running from GlassSea, and run the
-tests.
+choosing drive D, check TempleOS really is running from GlassSea, run the
+tests, then break the boot on purpose and check that it recovers.
 
 To go back:   python vm.py snap load before-boot
 Day to day:   python vm.py boot --drive D     (or --drive C)
@@ -82,6 +82,11 @@ def main():
     print(out + r.stderr.decode(errors="replace"), end="")
     if r.returncode or "partition: drive D works" not in out:
         sys.exit("gs_boot: the tests did not all pass.\nTo go back:  python vm.py snap load before-boot")
+    step("breaking the boot on purpose to check it recovers (tests/boot_test.py)")
+    r = tool("tests/boot_test.py", check=False, quiet=True)
+    print(r.stdout.decode(errors="replace") + r.stderr.decode(errors="replace"), end="")
+    if r.returncode:
+        sys.exit("gs_boot: the fall-back test failed.\nTo go back:  python vm.py snap load before-boot")
     print("TempleOS now boots from GlassSea: python vm.py boot --drive D   (drive C still boots too)")
 
 

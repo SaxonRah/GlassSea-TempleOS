@@ -38,6 +38,7 @@ Bool (*fp_gs_cd)(U8 *name,I64 cur_dir_clus);
 Bool (*fp_gs_mk_dir)(CDrv *dv,U8 *cur_dir,U8 *name,I64 entry_cnt);
 I64 (*fp_gs_files_del)(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,
 	I64 fuf_flags,Bool del_dir,Bool print_msg);
+I64 gs_boot_fallback; //0=not booted from GlassSea, 1=normal boot, 2=fell back
 '''
 EXTERNS = "".join("extern " + line + "\n" for line in HOOKS.strip().split("\n")[1:]).replace("extern \t", "\t")
 
@@ -155,9 +156,9 @@ U0 GsKHome()
   if (buf && !StrFind("GlassSea",buf)) {
     if (p=StrFind("Cd(\\"..\\");;",buf)) {
       *p=0;
-      res=MStrPrint("%s#include \\"C:/GlassSea/GsLoad\\"\\nCd(\\"..\\");;%s",buf,p+10);
+      res=MStrPrint("%s#include \\"::/GlassSea/GsLoad\\"\\nCd(\\"..\\");;%s",buf,p+10);
     } else
-      res=MStrPrint("%s\\n#include \\"C:/GlassSea/GsLoad\\"\\n",buf);
+      res=MStrPrint("%s\\n#include \\"::/GlassSea/GsLoad\\"\\n",buf);
     FileWrite("C:/Home/MakeHome.HC.Z",res,StrLen(res));
     Free(res);
   }
@@ -185,6 +186,8 @@ DirMk("C:/Kernel/Stock");
 DirMk("C:/Kernel/Stock/BlkDev");
 DirMk("C:/GlassSea");
 Copy("T:/GlassSea/*","C:/GlassSea");
+if (FileFind("D:/GlassSea",,FUF_JUST_DIRS))	//A GlassSea system on D: keeps its own copy
+  Copy("T:/GlassSea/*","D:/GlassSea");
 GsKHome;
 @COPIES@
 Copy("T:/GlassSea/GsKernel.HC","C:/Kernel/BlkDev/FileSysGlassSea.HC.Z");

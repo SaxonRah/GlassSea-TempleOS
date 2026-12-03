@@ -11,9 +11,9 @@ Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
 exists. Inside TempleOS, a volume can be mounted as a drive letter (with a
 small kernel patch), living either in a file on `C:` or on its own disk
-partition, and read, written, snapshotted and rolled back. TempleOS can boot
-from a GlassSea partition. Next: falling back to the last good snapshot when a
-boot fails.
+partition, and read, written, snapshotted and rolled back. TempleOS boots
+from a GlassSea partition, and when a change breaks the boot it falls back to
+the last state that booted and shows what had changed.
 
 ## Running TempleOS in a VM
 
@@ -163,8 +163,9 @@ its usual letter.
 installs TempleOS onto the GlassSea partition and boots from it. It copies
 the OS from `C:` onto `D:` as one batch, rebuilds the kernel there with `D:`
 as its boot drive, installs boot code with TempleOS's own `BootHDIns`, reboots
-choosing drive D, checks that TempleOS really is running from GlassSea, and
-runs the tests. A VM snapshot called `before-boot` is saved first.
+choosing drive D, checks that TempleOS really is running from GlassSea, runs
+the tests, and finally breaks the boot on purpose to check that it recovers.
+A VM snapshot called `before-boot` is saved first.
 
 `C:` is not touched, so it stays a complete FAT32 TempleOS. The boot loader
 that TempleOS installed already offers both:
@@ -186,8 +187,43 @@ How it works:
   GlassSea keeps the same bytes of its first block free as FAT32 does, and a
   file's data is one contiguous run of blocks, so `BootHDIns` works unchanged.
 
-Not done yet: falling back to the last snapshot that booted when a change
-breaks the boot. Until then, a broken GlassSea boot means choosing drive C.
+#### When a change breaks the boot
+
+TempleOS compiles itself from source at every boot, so one bad edit to a
+start-up file can leave it unable to start. On GlassSea that is recoverable
+without doing anything:
+
+1. Each boot from GlassSea notes on disk that it has started, and notes again
+   when start-up has finished. A state that finished is "good".
+2. If a boot starts and the previous one never finished, and the files have
+   changed since the last good boot, the kernel boots from the last good
+   state instead of the newest.
+3. When the driver loads it makes that permanent: the state that failed is
+   kept as a snapshot called `failed boot`, the good state becomes current,
+   and a window opens saying what happened and listing every file that had
+   changed.
+
+So: break something, reboot, watch it fail, reboot again, and the system is
+back, with a diff of what broke it. Nothing is lost;
+`GsRollback(GsVol('D'),"failed boot");` returns to the broken state to fix it
+properly. `python tests/boot_test.py` does exactly this as a test.
+
+With the "snapshot on boot" policy, which the installer turns on for the boot
+volume, each good boot whose files differ from the previous good boot is also
+kept as a snapshot called `booted`.
+
+Limits:
+
+- The check happens in the kernel, so it covers everything the kernel loads
+  afterwards (the compiler binary and all the source compiled at boot), but
+  not the kernel itself. A rebuilt kernel that does not start still means
+  choosing drive C.
+- Turning the machine off in the middle of a good boot looks the same as a
+  failed one. The next boot falls back, and anything changed since the last
+  good boot ends up in the `failed boot` snapshot, from where it can be
+  brought back.
+- The GlassSea system carries its own copy of the driver in `D:/GlassSea`.
+  Drive Q's volume file still lives on `C:`.
 
 ### Testing
 

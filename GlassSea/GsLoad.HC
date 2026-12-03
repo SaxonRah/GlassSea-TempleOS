@@ -1,12 +1,16 @@
-//Loads GlassSea into the Adam task and mounts the main volume as drive Q.
-//GsKInst adds a line to C:/Home/MakeHome.HC so this runs at every boot.
+//Loads GlassSea into the Adam task, mounts the main volume as drive Q, and,
+//when TempleOS was booted from a GlassSea partition, records that the boot
+//succeeded. One line in ~/MakeHome.HC runs this at every boot.
 //To load a changed copy of the library without rebooting:
-//  Adam("#include \"C:/GlassSea/GsLoad\"");
-#include "C:/GlassSea/Sha256"
-#include "C:/GlassSea/GlassSea"
+//  Adam("#include \"::/GlassSea/GsLoad\"");
+U8 *gs_load_dir;
+gs_load_dir=DirCur;
+Cd(__DIR__);;
+#include "Sha256"
+#include "GlassSea"
 
 #ifdef FSt_GLASSSEA
-#include "C:/GlassSea/GsDrv"
+#include "GsDrv"
 
 #define GS_MAIN_VOL	"C:/GlassSea/Main.BIN.C"
 #define GS_MAIN_BLKS	0x80000	//256 MB
@@ -14,7 +18,7 @@
 U0 GsMainMount()
 {//Create the main volume the first time, then mount it if it is not already.
   CGsVol *v;
-  if (!GsVol('Q')) {
+  if (!GsVol('Q') && Let2Drv('C',FALSE) && FileFind("C:/GlassSea",,FUF_JUST_DIRS)) {
     if (!FileFind(GS_MAIN_VOL)) {
       "GlassSea: creating " GS_MAIN_VOL "\n";
       if (v=GsFmt(GS_MAIN_VOL,GS_MAIN_BLKS))
@@ -25,4 +29,11 @@ U0 GsMainMount()
   }
 }
 GsMainMount;
+#endif
+
+Cd(gs_load_dir);;
+Free(gs_load_dir);
+
+#ifdef FSt_GLASSSEA
+GsBootOk;	//Start-up got this far: this state boots
 #endif

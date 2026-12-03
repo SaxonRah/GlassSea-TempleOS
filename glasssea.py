@@ -15,8 +15,9 @@
   glasssea.py check VOL                  verify every object and every pointer
   glasssea.py info  VOL
 
-REF is "head" (the current files), a snapshot name, a hash prefix of at least
-four hex digits, or ~N for the Nth snapshot back (~0 is the newest).
+REF is "head" (the current files), a snapshot name (the newest, if several
+share it), a hash prefix of at least four hex digits, or ~N for the Nth
+snapshot back (~0 is the newest).
 
 .Z handling matches redsea.py: files named *.Z are wrapped on the way in and
 expanded on the way out unless --raw is given.
@@ -236,12 +237,13 @@ class Volume:
         if ref.startswith("~") and ref[1:].isdigit():
             hits = cs[int(ref[1:]):int(ref[1:]) + 1]
         else:
-            hits = [c for c in cs if c["name"] == ref] or \
-                   ([c for c in cs if c["ptr"][2].hex().startswith(ref.lower())] if len(ref) >= 4 else [])
+            hits = [c for c in cs if c["name"] == ref][:1]      # several with one name: the newest
+            if not hits and len(ref) >= 4:
+                hits = [c for c in cs if c["ptr"][2].hex().startswith(ref.lower())]
+                if len({c["ptr"][2] for c in hits}) > 1:
+                    die(f"'{ref}' matches {len(hits)} snapshots; use a longer hash prefix or ~N")
         if not hits:
             die(f"no snapshot matches '{ref}'")
-        if len(hits) > 1 and len({c["ptr"][2] for c in hits}) > 1:
-            die(f"'{ref}' matches {len(hits)} snapshots; use a hash prefix or ~N")
         return hits[0]["root"]
 
     def walk(self, ptr, prefix=""):
