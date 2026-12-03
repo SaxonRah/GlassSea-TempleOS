@@ -1,0 +1,106 @@
+# How it works
+
+The on-disk format is in [FORMAT.md](FORMAT.md). This page is about the code.
+
+## The pieces
+
+| File | What it is |
+| --- | --- |
+| `GlassSea/Sha256.HC` | SHA-256 |
+| `GlassSea/GlassSea.HC` | The file system as a library over a volume: objects, trees, snapshots, diff, rollback, compaction. Works on a file or a partition. |
+| `GlassSea/GsDrv.HC` | The driver: makes a volume a drive letter, the start-up fall-back, `GsKernel`, `GsCompactDrv`, `GsFmtDrv` |
+| `GlassSea/GsKernel.HC` | A small read-only reader that is compiled into the kernel |
+| `GlassSea/GsBootHD.HC` | The boot block code, with the kernel fall-back |
+| `GlassSea/GsLoad.HC` | Loads all of the above at start-up |
+| `GlassSea/GsInstall.HC` | The installer and its setup page (on the disc as `/Misc/OSInstall.HC`) |
+| `GlassSea/GsDistro.HC` | Writes the disc |
+| `kpatch.py` | The kernel patch |
+
+## The kernel patch
+
+TempleOS chooses between RedSea and FAT32 with `switch` statements compiled
+into the kernel, so a third file system needs a rebuilt kernel. `kpatch.py`
+makes the smallest change that allows it. It does not carry patched files:
+it reads the stock sources from `TempleOS.ISO`, makes each edit by exact
+match, and stops if anything is not as V5.03 has it.
+
+- A new file system type, `FSt_GLASSSEA`, and a partition type byte, 0x47.
+- At each place where the kernel chooses between RedSea and FAT32, a third
+  case that calls through a function pointer (`fp_gs_file_read`,
+  `fp_gs_file_write`, `fp_gs_files_find`, `fp_gs_file_find`, `fp_gs_cd`,
+  `fp_gs_mk_dir`, `fp_gs_files_del`). Fifteen kernel files are touched.
+- One new kernel file, `GlassSea/GsKernel.HC`, installed as
+  `/Kernel/BlkDev/FileSysGlassSea.HC`.
+- `BootMHDIns` (the boot menu installer, in `/Adam`) accepts GlassSea
+  partitions.
+
+`build/kpatch/` holds the result after a build, to read or to diff against
+the stock tree (`python redsea.py get TempleOS.ISO / src`).
+
+## Two readers
+
+TempleOS compiles most of itself from source files on the boot drive, so the
+kernel has to read GlassSea before any loadable code exists. That is what the
+in-kernel reader is for: it can find and read files, nothing more, and it
+does not check hashes.
+
+The pointers are filled in later in the boot, when `GsLoad.HC` loads the
+library and driver into the Adam task. From then on the drive is writable.
+Because the driver is ordinary loaded HolyC, it can be edited and loaded
+again without rebuilding the kernel; mounted drives are handed to the new
+copy. It lives in Adam because the kernel calls into it from every task, so
+it must not disappear when a window closes.
+
+## Booting
+
+TempleOS's boot loader does not understand file systems: the kernel's disk
+address is patched into the boot block. GlassSea keeps the same bytes of its
+first block free as FAT32 does, and a file's data is one contiguous run of
+blocks, so this carries over.
+
+`GsBootHD.HC` is TempleOS's boot block code with one step in front. Block 4
+of the volume holds a small table: whether the last boot finished, and where
+the last kernel that finished a boot is. The code marks the boot as started
+before loading the kernel; if the previous boot never finished, it loads the
+recorded kernel. It runs in 16-bit real mode in 420 bytes.
+
+Block 3 holds the same idea for files: whether a boot is pending, and the
+root of the last state that booted. The in-kernel reader mounts that root
+instead of the newest when the previous boot never finished.
+
+`GsBootOk`, the last line of `GsLoad.HC`, clears both marks. It is also where
+a fall-back is made permanent and reported ([RECOVERY.md](RECOVERY.md)).
+
+## Writing
+
+Nothing is overwritten except the two head blocks, which take turns. A write
+appends the file's blob, then a new copy of each directory up to the root,
+then the head. A batch (`GsBegin`/`GsEnd`) keeps changed directories in
+memory and appends each once at the end.
+
+Compaction copies every object still reachable to the free end of the log,
+then moves the log's start with one head write. On a boot volume it also
+keeps the states the fall-backs need, and points the boot code and boot menu
+at the files' new places.
+
+## The disc
+
+`GsDistro.HC` follows TempleOS's own `/Misc/DoDistro.HC`. The disc is a RedSea
+ISO and boots as a live system, like the stock one. Its start-up loads
+GlassSea, and `/Misc/OSInstall.HC` is `GsInstall.HC`: it partitions the disk,
+formats `C:` with `GsFmtDrv`, copies the disc's tree as one batch, builds the
+kernel with `C:` as its boot drive, installs the boot code, and optionally
+installs a FAT32 copy on `D:` the way the stock installer does.
+
+## HolyC notes for contributors
+
+Things that cost time here:
+
+- No `?:`, no `continue`, no function-like macros. Shifts bind tighter than
+  `*`.
+- Global variables compiled at the command line are not zeroed.
+- The compiler reads one token ahead, so an `#include` straight after a call
+  on the same line is read before the call runs. End the statement with `;;`.
+- The kernel is compiled ahead of time and warns about parentheses it does
+  not need; everything else is compiled at load.
+- Keys typed while TempleOS installs its mouse driver at boot are lost.

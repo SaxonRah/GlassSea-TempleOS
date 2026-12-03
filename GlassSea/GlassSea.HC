@@ -1016,6 +1016,30 @@ public Bool GsRollback(CGsVol *v,U8 *ref)
   return TRUE;
 }
 
+public Bool GsRestore(CGsVol *v,U8 *path,U8 *ref)
+{//Bring one file back as it was in a snapshot. The rest stays as it is.
+  CGsPtr at,cur,p;
+  CGsEntry e;
+  U8 *buf;
+  Bool ok;
+  if (!v->writable || !GsSync(v) || !GsResolve(v,ref,&at))
+    return FALSE;
+  MemCpy(&cur,&v->root,sizeof(CGsPtr));
+  MemCpy(&v->root,&at,sizeof(CGsPtr));
+  ok=GsFind(v,path,&e) && *e.name && !(e.attr&RS_ATTR_DIR);
+  MemCpy(&v->root,&cur,sizeof(CGsPtr));
+  if (!ok) {
+    "GlassSea: no file %s in '%s'\n",path,ref;
+    return FALSE;
+  }
+  GsEntryPtr(&e,&p);
+  if (!(buf=GsLoad(v,&p,GS_BLOB)))
+    return FALSE;
+  ok=GsBlobWrite(v,path,buf,e.size,e.attr,e.datetime);
+  Free(buf);
+  return ok;
+}
+
 public Bool GsRootSet(CGsVol *v,CGsPtr *root)
 {//Make a root directory current, as GsRollback() does, given its pointer.
   if (!v->writable || !GsSync(v))

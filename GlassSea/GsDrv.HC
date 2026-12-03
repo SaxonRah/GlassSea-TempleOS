@@ -15,12 +15,11 @@
 //drive letter:
 //
 //  GsFmtDrv('D');			//Erases D and makes it GlassSea
-//  GsClone("C:/GlassSea/Main.BIN.C",'D');	//Or: move an existing volume there
 //
 //Such a partition is picked up again at every boot, when this file loads.
 //
 //This file belongs in the Adam task (it is loaded there at boot by
-//C:/GlassSea/GsLoad.HC): the kernel calls into it from every task, so it
+//::/GlassSea/GsLoad.HC): the kernel calls into it from every task, so it
 //must not disappear when the window that loaded it is closed. It can be
 //loaded again at any time; drives that are mounted are taken over by the
 //new code.
@@ -385,6 +384,7 @@ public U0 GsBootOk()
   CGsVol *v;
   CGsBootRec *rec;
   CGsKernTbl *t;
+  CGsPtr failed;
   U8 *txt,*buf;
   I64 size;
   Bool had;
@@ -397,13 +397,30 @@ public U0 GsBootOk()
 //since never finished a boot. Put the good one back as the kernel file.
     if (buf=GsLoadAt(v,t->good_blk-v->base-1,GS_BLOB,&size)) {
       GsSnap(v,"failed kernel");
+      MemCpy(&failed,&v->root,sizeof(CGsPtr));
       GsBlobWrite(v,"/" KERNEL_BIN_C,buf,size);
       Free(buf);
-      txt="GlassSea: the kernel installed last did not start.\n\n"
+      txt=MAlloc(0x10000);
+      StrPrint(txt,"GlassSea: the kernel installed last did not start.\n\n"
 	    "TempleOS was started with the previous kernel instead, and that\n"
-	    "kernel has been put back as /Kernel.BIN.C.  The one that failed\n"
-	    "is kept in the snapshot \"failed kernel\".\n";
+	    "kernel has been put back as /Kernel.BIN.C.  Your other files are\n"
+	    "as you left them.  The state that failed is kept as the snapshot\n"
+	    "\"failed kernel\".\n");
+      rec=CAlloc(512);
+      if (GsBootRecRead(v,rec)) {
+	CatPrint(txt,"\nWhat had changed since the last good boot\n"
+	      "(A=added, D=deleted, M=modified):\n\n");
+	gs_diff_out=txt;
+	GsDiffTree(v,&rec->good_root,&failed,"");
+	gs_diff_out=NULL;
+	CatPrint(txt,"\nGsLog(GsVol('%C')); lists the snapshots.  To get one file back\n"
+	      "as it was in one of them:\n"
+	      "  GsRestore(GsVol('%C'),\"/Kernel/KMain.HC.Z\",\"name\");\n",
+	      dv->drv_let,dv->drv_let);
+      }
+      Free(rec);
       FileWrite("::/Tmp/GsKernel.TXT",txt,StrLen(txt));
+      Free(txt);
       User("Type(\"::/Tmp/GsKernel.TXT\");\n");
     }
   }
@@ -466,6 +483,30 @@ public Bool GsKernelIns(U8 drv_let)
   GsKernTblWrite(v,t);
   Free(t);
   return TRUE;
+}
+
+#define GS_KCFG_FILE	"::/GlassSea/KCfg.TXT"
+
+public Bool GsKernel()
+{//Compile the kernel from ::/Kernel and install it on the GlassSea drive
+//TempleOS booted from. The questions the kernel build asks (which drives,
+//which ports) are answered as they were when TempleOS was installed; the
+//answers are in ::/GlassSea/KCfg.TXT. If the new kernel does not start, the
+//next boot uses the one running now.
+  U8 *cfg;
+  Bool res;
+  if (!GsVol(blkdev.boot_drv_let)) {
+    "GlassSea: TempleOS was not booted from a GlassSea drive\n";
+    return FALSE;
+  }
+  if (cfg=FileRead(GS_KCFG_FILE)) {
+    In("%s",cfg);
+    Free(cfg);
+  }
+  res=GsKernelIns(blkdev.boot_drv_let);
+  if (res)
+    "\nGlassSea: kernel installed.  Reboot to use it.\n";
+  return res;
 }
 
 U0 GsMbrFix(CGsVol *v)
@@ -580,47 +621,6 @@ public Bool GsFmtDrv(U8 drv_let,Bool confirm=TRUE,I64 policy=0)
   t.pdv=dv;
   t.base=dv->drv_offset;
   GsFmtBlocks(&t,dv->size,policy);
-  return GsAttach(drv_let);
-}
-
-public Bool GsClone(U8 *filename,U8 drv_let,Bool confirm=TRUE)
-{//Move a volume from a file onto a hard disk partition, erasing the
-//partition. Block addresses inside a volume count from its own start, so
-//this is a plain copy of the blocks in use; only the size in the boot
-//block changes. Every hash, file and snapshot comes across unchanged.
-  CGsVol *src,t;
-  CGsBoot *boot;
-  CDrv *dv;
-  U8 *buf;
-  I64 blk,n;
-  if (!(src=GsOpen(filename)))
-    return FALSE;
-  if (confirm) {
-    "This erases everything on drive %C.\n",drv_let;
-    if (!AreYouSure) {
-      GsClose(src);
-      return FALSE;
-    }
-  }
-  if (!(dv=GsPrtTake(drv_let)) || src->tail>dv->size) {
-    GsClose(src);
-    return FALSE;
-  }
-  MemSet(&t,0,sizeof(CGsVol));
-  t.pdv=dv;
-  t.base=dv->drv_offset;
-  buf=MAlloc(128*512);
-  for (blk=1;blk<src->tail;blk+=n) {//Head slots, then the log
-    n=MinI64(128,src->tail-blk);
-    GsBlkRead(src,buf,blk,n);
-    GsBlkWrite(&t,buf,blk,n);
-  }
-  boot=buf;
-  GsBlkRead(src,boot,0,1);
-  boot->blocks=dv->size;
-  GsBlkWrite(&t,boot,0,1);	//Last, so a half-made copy is not a volume
-  Free(buf);
-  GsClose(src);
   return GsAttach(drv_let);
 }
 

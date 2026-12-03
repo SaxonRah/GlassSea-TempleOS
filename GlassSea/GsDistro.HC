@@ -1,9 +1,9 @@
 //Build the GlassSea TempleOS install disc.
-//  #include "C:/GlassSea/GsDistro";  GsDistro("C:/Tmp/GlassSeaOS.ISO.C");
-//gs_iso.py on the host does this for you and pulls the ISO out.
+//  #include "C:/GlassSea/GsDistro";  GsDistro("C:/Tmp/GlassSea.ISO.C");
+//build.py on the host does this for you and pulls the ISO out.
 //
 //Run it on a FAT32 TempleOS that has the GlassSea kernel patch and library
-//installed (gs_install.py). It follows TempleOS's own ::/Misc/DoDistro.HC:
+//installed (build.py does that). It follows TempleOS's own ::/Misc/DoDistro.HC:
 //build a CD kernel, gather the tree in /Distro, and write a RedSea ISO. The
 //differences are that the tree carries the GlassSea library, the kernel
 //patch (already in /Kernel), the GlassSea installer in place of TempleOS's,
@@ -33,7 +33,7 @@ U0 GsDistroTree(U8 *name)
   Free(b);
 }
 
-public Bool GsDistro(U8 *_out="C:/Tmp/GlassSeaOS.ISO.C")
+public Bool GsDistro(U8 *_out="C:/Tmp/GlassSea.ISO.C")
 {
   U8 *out=FileNameAbs(_out);
   Bool res;

@@ -1,0 +1,92 @@
+# Recovery
+
+TempleOS compiles most of itself from source at every boot, so one bad edit
+to a start-up file, or one bad kernel, can leave it unable to start. On
+GlassSea there are three ways back, each one level below the last.
+
+## 1. A change stops start-up from finishing
+
+Nothing to do but reboot.
+
+1. Each boot from GlassSea notes on disk that it has started, and notes again
+   when start-up has finished. A state that finished is "good".
+2. If a boot starts and the previous one never finished, and the files have
+   changed since the last good boot, the kernel boots from the last good
+   state instead of the newest.
+3. When the driver loads it makes that permanent: the state that failed is
+   kept as a snapshot called `failed boot`, the good state becomes current,
+   and a window opens saying what happened and listing every file that had
+   changed (`A` added, `D` deleted, `M` modified). The same text is in
+   `C:/Tmp/GsFallback.TXT`.
+
+So: break something, reboot, watch it fail, reboot again, and the system is
+back with a list of what broke it. Nothing is lost:
+
+    GsDiff(GsVol('C'),"head","failed boot");                    // the list again
+    GsRestore(GsVol('C'),"/Home/MyFile.HC.Z","failed boot");    // one file from the broken state
+    GsRollback(GsVol('C'),"failed boot");                       // or all of it, to fix it properly
+
+## 2. A new kernel does not start
+
+Also nothing to do but reboot.
+
+The first block of the GlassSea partition holds GlassSea's own version of
+TempleOS's boot code. Before loading the kernel it notes on disk that a boot
+has started. If the previous boot never finished, it loads the last kernel
+that did. When start-up then completes, the driver
+
+- puts that kernel back as `/Kernel.BIN.C`,
+- keeps the state that failed as a snapshot called `failed kernel`,
+- and opens a window saying so, with the list of files that had changed since
+  the last good boot (also in `C:/Tmp/GsKernel.TXT`).
+
+Your source files are left as you edited them, because you will want to fix
+the edit, not lose it. To put one back as it was, take it from a snapshot
+made before the edit. The simplest is to make one yourself before you start:
+
+    GsSnap(GsVol('C'),"before I break it");
+    ...
+    GsRestore(GsVol('C'),"/Kernel/KMain.HC.Z","before I break it");
+
+Without one, `GsLog(GsVol('C'));` lists what there is; with the default
+setting every good boot that changed something left a snapshot called
+`booted`, and `"~N"` picks the Nth snapshot back.
+
+This protection needs the kernel to have been installed with `GsKernel` or
+`GsKernelIns` ([USING.md](USING.md)).
+
+## 3. The rescue system
+
+With the "GlassSea + rescue" layout, drive `D:` is a second, plain FAT32
+TempleOS: entry 2 in the boot menu. It has the same kernel patch and the
+GlassSea library, so `C:` is an ordinary drive there, and every command works
+on it:
+
+    GsLog(GsVol('C'));
+    GsRollback(GsVol('C'),"installed");
+
+Use it when GlassSea itself cannot boot at all, for example after both the
+current and the previous kernel were replaced by broken ones. On the host,
+`glasssea.py` can do the same to a disk image ([TOOLS.md](TOOLS.md)).
+
+## What is not covered
+
+- **A change that lets start-up finish but breaks something else.** "Good"
+  means start-up reached its last line. Roll back by hand to a snapshot from
+  before the change: `GsLog(GsVol('C'));` lists them.
+- **Turning the machine off in the middle of a good boot.** It looks the same
+  as a failed one, so the next boot falls back. Anything changed since the
+  last good boot is in the `failed boot` snapshot, from where it can be
+  brought back.
+- **More than one kernel back.** The boot code remembers one good kernel.
+  Older kernels are still in older snapshots as `/Kernel.BIN.C`, and can be
+  restored from the rescue system.
+- **Code already in memory.** A rollback changes files. What is loaded stays
+  loaded until you reboot.
+- **A kernel installed with plain `BootHDIns`.** That replaces GlassSea's boot
+  code with TempleOS's. The next successful boot reinstalls it, but that one
+  boot is unprotected.
+- **Disk failure.** Every object is hashed, so `glasssea.py check` finds
+  damage, but there is one copy of each object.
+- Until the driver has loaded during a boot, the boot drive is read-only and
+  content hashes are not checked.

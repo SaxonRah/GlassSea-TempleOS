@@ -206,7 +206,8 @@ class Volume:
     def open_source(self, path):
         if path == "vm":
             try:
-                self.f = Nbd("127.0.0.1", int(os.environ.get("TOS_NBD_PORT", "4446")))
+                import vm
+                self.f = Nbd("127.0.0.1", vm.NBD_PORT)
             except OSError:
                 die("no running VM to read from (start it with vm.py, or pass the disk file)")
         else:

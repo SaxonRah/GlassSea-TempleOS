@@ -1,0 +1,60 @@
+# Testing
+
+`python build.py` runs everything below except the host tests. To run parts
+by hand:
+
+## Host tests
+
+    python -m unittest discover tests
+
+`tests/test_glasssea.py`: the reference implementation against itself. No VM.
+
+## Guest tests
+
+    python tests/guest_test.py
+
+`tests/guest_test.py` runs the HolyC code inside a VM that is sitting at a
+command prompt and compares it with the reference implementation. It loads
+the repository's copy of the library first, so it tests your checkout.
+
+| Part | What it checks |
+| --- | --- |
+| read | The guest reads a volume made on the host and must report the same hashes and files |
+| write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check` |
+| drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on |
+| partition | The guest uses a GlassSea partition, and the host checks the partition itself |
+
+The VM is the one `TOS_VM` names (`build` during a build). `--scratch` is the
+FAT32 drive for result files and `--part` the GlassSea partition; on a system
+installed from the disc that is `--scratch D --part C`.
+
+## Disc test
+
+    python tests/disc_test.py
+    python tests/disc_test.py --layout only
+    python tests/disc_test.py --quick
+
+`tests/disc_test.py` does what a new user would: boots the disc in a blank VM
+(`test`), drives the setup page, installs, and boots the result. Then, on
+the installed system:
+
+1. It is running from GlassSea and the volume passes `check`.
+2. The guest tests.
+3. **Start-up fall-back.** A start-up file is overwritten with one that does
+   not compile. The next boot must not finish; the one after must come up in
+   the last good state, keep the broken state as a snapshot, and name the
+   changed file in its report.
+4. **Compaction** of the boot volume, then a reboot.
+5. **Kernel rebuild.** A function is added to the kernel source, the kernel
+   is rebuilt with `GsKernel`, and after a reboot that function must exist.
+6. **Kernel fall-back.** The kernel source is changed so the kernel hangs,
+   and rebuilt. The next boot must hang; the one after must be running the
+   previous kernel, name the changed source file in its report, and
+   `GsRestore` must bring the source back from a snapshot.
+7. The rescue system boots and can use the GlassSea drive.
+
+`--quick` leaves out 3 to 6. The "GlassSea only" layout has no FAT32 drive
+for the guest tests' result files, so it is checked by booting it and
+inspecting the volume from the host.
+
+A failure names a screenshot in `build/`.

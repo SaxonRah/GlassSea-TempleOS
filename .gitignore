@@ -1,11 +1,12 @@
-# VM state and the TempleOS disc image stay local
+# VMs, build output and the TempleOS discs stay local
+/vms/
+/build/
+*.ISO
+*.iso
+*.qcow2
+*.gs
+__pycache__/
+/src
 /disk/
 /run/
 /iso/
-*.ISO
-*.qcow2
-__pycache__/
-/src
-*.img
-*.gs
-/build/

@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Install from the GlassSea TempleOS disc the way a new user would, and test the result.
+
+  python tests/disc_test.py                    GlassSea on C, rescue system on D (the default)
+  python tests/disc_test.py --layout only      the "GlassSea only" layout
+  python tests/disc_test.py --quick            leave out the recovery tests
+  python tests/disc_test.py --iso PATH --headless
+
+Runs in the VM called "test" (vms/test/), with a blank disk, so no other VM
+is touched.
+
+  1. Boot the disc, answer yes to "Install onto hard drive", accept the setup
+     page (after switching the layout if asked to), confirm.
+  2. Wait for the installer to finish.
+  3. Boot the installed system and check it is running from GlassSea.
+  4. Run the guest tests on it (rescue layout; they need a FAT32 drive for
+     their result files), or check the volume from the host (GlassSea only).
+
+Recovery tests (rescue layout, unless --quick):
+
+  5. Overwrite a start-up file with one that does not compile and reboot.
+     The boot cannot finish. Reboot again: TempleOS must come up in the last
+     state that booted, keep the broken state as a snapshot, and say what
+     had changed.
+  6. Compact the boot volume, which moves every object including the kernel,
+     and reboot.
+  7. Change the kernel source, rebuild it with GsKernel, reboot: the new
+     kernel must be running.
+  8. Take a snapshot, change the kernel source so the kernel hangs, rebuild,
+     reboot: it hangs. Reboot again: the boot code must load the previous
+     kernel, the report must name the changed source file, and GsRestore
+     must bring that file back from the snapshot.
+  9. Boot the rescue system on D and check it can use the GlassSea drive.
+"""
+import argparse, functools, os, random, struct, subprocess, sys, time
+
+print = functools.partial(print, flush=True)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, "build")
+os.environ["TOS_VM"] = "test"                # before importing vm, which reads it
+sys.path.insert(0, ROOT)
+import glasssea as gs
+import vm
+
+WORK = vm.RUN
+BROKEN = b"U0 Broken( {"
+
+
+def tool(name, *args, check=True):
+    r = subprocess.run([sys.executable, os.path.join(ROOT, name), *args], capture_output=True)
+    if check and r.returncode:
+        fail(f"{name} {' '.join(args)}:\n{r.stderr.decode(errors='replace')}")
+    return r
+
+
+def fail(msg):
+    shot = os.path.join(BUILD, "test-failure.png")
+    subprocess.run([sys.executable, os.path.join(ROOT, "vm.py"), "shot", shot], capture_output=True)
+    sys.exit(f"FAIL: {msg}\n(screenshot of the test VM: {shot})")
+
+
+def volume_c():
+    """A copy of partition C as far as its log goes -> path, or None if C is not GlassSea yet."""
+    path = os.path.join(WORK, "partC.gs")
+    if tool("redsea.py", "raw", "vm", path, "--drive", "C", "--blocks", "16", check=False).returncode:
+        return None
+    with open(path, "rb") as f:
+        if f.read(16)[8:16] != b"GLASSSEA":
+            return None
+    try:
+        v = gs.Volume(path)
+    except SystemExit:
+        return None
+    v.f.close()
+    tool("redsea.py", "raw", "vm", path, "--drive", "C", "--blocks", str(max(v.tail, v.wrap)))
+    return path
+
+
+def cat_c(name, at=None):
+    path = volume_c()
+    if not path:
+        return None
+    r = tool("glasssea.py", "cat", path, name, *(["--at", at] if at else []), check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def guest(code, what, timeout=120):
+    """Run HolyC in the guest. @DONE@ in it writes a marker to C:/Tmp (on GlassSea); wait for that."""
+    tag = str(random.randrange(1 << 30))
+    tool("vm.py", "type", code.replace("@DONE@", f'FileWrite("C:/Tmp/GsMark.TXT","{tag}",{len(tag)});') + "\\n")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(4)
+        if (cat_c("Tmp/GsMark.TXT") or b"").decode(errors="replace").strip() == tag:
+            return
+    fail(what)
+
+
+def state():
+    """-> (boot pending, last good root hash, current root hash, kernel table state) of partition C."""
+    path = os.path.join(WORK, "headC.gs")
+    tool("redsea.py", "raw", "vm", path, "--drive", "C", "--blocks", "16")
+    with open(path, "rb") as f:
+        f.seek(3 * 512)
+        rec, tbl = f.read(512), f.read(512)
+    if rec[:6] != b"GSBOOT" or tbl[:4] != b"GSKT":
+        fail("drive C has no boot record")
+    v = gs.Volume(path)
+    v.f.close()
+    state.live = v.live_blocks()
+    return struct.unpack_from("<q", rec, 8)[0], rec[40:72], v.root[2], struct.unpack_from("<H", tbl, 4)[0]
+
+
+def healthy(what):
+    path = volume_c()
+    out = tool("glasssea.py", "check", path, check=False)
+    if out.returncode:
+        fail(f"{what}: the volume does not pass glasssea.py check:\n" + out.stdout.decode(errors="replace"))
+    return path
+
+
+def booted_good(what, fresh=True):
+    """The boot finished. fresh: and nothing has been written since."""
+    pending, good, head, kstate = state()
+    if pending or kstate or (fresh and good != head):
+        fail(f"{what}: the system is not recorded as having booted")
+    return healthy(what)
+
+
+def reset_and_pick_c(q):
+    """Reset and choose drive C in the boot menu, without waiting for TempleOS to come up."""
+    q.cmd("system_reset")
+    tmp = os.path.join(WORK, "k.ppm")
+    for _ in range(60):                                   # until the boot loader's text screen is up
+        time.sleep(0.5)
+        q.shot(tmp)
+        with open(tmp, "rb") as f:
+            if f.read(15).split()[1:3] != [b"640", b"480"]:
+                break
+    vm.settle(q, 1.5, 60)
+    q.keys(["1"])
+
+
+def recovery():
+    booted_good("before the recovery tests", fresh=False)
+    stock = cat_c("HomeSys.HC.Z")
+    head = state()[2]
+    tool("vm.py", "type", f'FileWrite("C:/HomeSys.HC.Z","{BROKEN.decode()}",{len(BROKEN)});\\n')
+    for _ in range(20):
+        time.sleep(2)
+        if state()[2] != head:
+            break
+    else:
+        fail("the guest did not write the broken file")
+    q = vm.Qmp()
+    reset_and_pick_c(q)
+    time.sleep(60)
+    shot = os.path.join(BUILD, "broken-boot.png")
+    q.shot(shot)
+    del q
+    if not state()[0]:
+        fail("the broken system reported a successful boot")
+    tool("vm.py", "boot", "--drive", "C")
+    d = booted_good("after the start-up fall-back")
+    if "failed boot" not in tool("glasssea.py", "log", d).stdout.decode():
+        fail('no "failed boot" snapshot')
+    if tool("glasssea.py", "cat", d, "HomeSys.HC.Z").stdout != stock:
+        fail("HomeSys.HC was not restored")
+    if tool("glasssea.py", "cat", d, "HomeSys.HC.Z", "--at", "failed boot").stdout != BROKEN:
+        fail("the broken file was not kept in the snapshot")
+    report = tool("glasssea.py", "cat", d, "Tmp/GsFallback.TXT", check=False).stdout.decode(errors="replace")
+    if "M HomeSys.HC.Z" not in report:
+        fail(f"the fall-back report does not name the changed file:\n{report}")
+    print("5. broke a start-up file: the next boot did not finish, the one after came up in the")
+    print('   last state that booted; the broken state is kept as snapshot "failed boot".')
+    print("   TempleOS showed this report:")
+    for line in report.strip().splitlines():
+        print("     " + line)
+
+    before = state.live
+    guest("if (GsCompactDrv('C')) @DONE@", "compacting C: did not finish", 300)
+    tool("vm.py", "boot", "--drive", "C")
+    d = booted_good("after compacting")
+    if tool("glasssea.py", "cat", d, "HomeSys.HC.Z").stdout != stock:
+        fail("after compacting, HomeSys.HC is wrong")
+    print(f"6. compacted the boot volume ({before // 2} KB -> {state.live // 2} KB in the log) and booted again")
+
+    guest('U0 GsT1() {U8 *ks=FileRead("C:/Kernel/KMain.HC.Z"),*kp=StrFind("U0 KMain()",ks),*kn;*kp=0;'
+          'kn=MStrPrint("%sU0 GsKProbe() {} U0 KMain()%s",ks,kp+10);'
+          'FileWrite("C:/Kernel/KMain.HC.Z",kn,StrLen(kn));if (GsKernel) @DONE@} GsT1;',
+          "rebuilding the kernel with GsKernel did not finish", 300)
+    tool("vm.py", "boot", "--drive", "C")
+    d = booted_good("after installing a changed kernel")
+    guest('if (HashFind("GsKProbe",adam_task->hash_table,-1)) @DONE@', "the changed kernel is not the one running")
+    kernel = tool("glasssea.py", "cat", d, "Kernel.BIN.C").stdout
+    print("7. added a function to the kernel source, rebuilt with GsKernel, rebooted: the new kernel is running")
+
+    guest('U0 GsT2() {U8 *ks=FileRead("C:/Kernel/KMain.HC.Z"),*kp=StrFind("adam_task=Fs;",ks),*kn;'
+          'GsSnap(GsVol(\'C\'),"before I break it");*kp=0;kn=MStrPrint("%swhile (TRUE);a%s",ks,kp+1);'
+          'FileWrite("C:/Kernel/KMain.HC.Z",kn,StrLen(kn));if (GsKernel) @DONE@} GsT2;',
+          "rebuilding the broken kernel did not finish", 300)
+    q = vm.Qmp()
+    reset_and_pick_c(q)
+    time.sleep(30)
+    shot = os.path.join(BUILD, "broken-kernel.png")
+    q.shot(shot)
+    del q
+    if state()[3] != 1:
+        fail("the broken kernel finished booting, or the boot code did not record the attempt")
+    tool("vm.py", "boot", "--drive", "C")
+    d = booted_good("after the kernel fall-back")
+    guest('if (HashFind("GsKProbe",adam_task->hash_table,-1)) @DONE@', "the previous kernel is not the one running")
+    if tool("glasssea.py", "cat", d, "Kernel.BIN.C").stdout != kernel:
+        fail("the previous kernel was not put back as /Kernel.BIN.C")
+    log = tool("glasssea.py", "log", d).stdout.decode()
+    if "failed kernel" not in log or "before I break it" not in log:
+        fail("a snapshot is missing")
+    report = tool("glasssea.py", "cat", d, "Tmp/GsKernel.TXT", check=False).stdout.decode(errors="replace")
+    if "M Kernel/KMain.HC.Z" not in report:
+        fail(f"the kernel fall-back report does not name the changed source file:\n{report}")
+    guest('if (GsRestore(GsVol(\'C\'),"/Kernel/KMain.HC.Z","before I break it")) @DONE@', "GsRestore failed")
+    src = (cat_c("Kernel/KMain.HC.Z") or b"").decode("latin-1")
+    if "while (TRUE);adam_task=Fs;" in src or "GsKProbe" not in src:
+        fail("GsRestore did not bring back the source file from the snapshot")
+    healthy("after GsRestore")
+    print("8. made the kernel hang at start-up and rebuilt it: the next boot hung, the one after")
+    print('   loaded the previous kernel; the broken state is kept as snapshot "failed kernel".')
+    print("   TempleOS showed this report:")
+    for line in report.strip().splitlines():
+        print("     " + line)
+    print('   GsRestore brought KMain.HC back from the snapshot taken before the change')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--layout", choices=["rescue", "only"], default="rescue")
+    ap.add_argument("--quick", action="store_true", help="leave out the recovery tests")
+    ap.add_argument("--recovery-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--iso", default=vm.DISC)
+    ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--timeout", type=int, default=1800, help="seconds to wait for the installer")
+    args = ap.parse_args()
+    if not os.path.exists(args.iso):
+        sys.exit(f"no disc at {args.iso}; build it with build.py")
+    os.environ["TOS_ISO"] = os.path.abspath(args.iso)
+    head = ["--headless"] if args.headless else []
+    os.makedirs(WORK, exist_ok=True)
+    if vm.running():
+        tool("vm.py", "stop")
+        time.sleep(2)
+
+    if args.recovery_only:                                # for working on the tests: C is installed already
+        tool("vm.py", "boot", "--drive", "C", *head)
+        recovery()
+        return print("PASS")
+    print(f"-- layout: {'GlassSea on C, rescue system on D' if args.layout == 'rescue' else 'GlassSea only'}")
+    tool("vm.py", "install", "--force", *head)
+    q = vm.Qmp()
+    if not vm.wait_graphics(q):                           # the disc boots straight into TempleOS
+        fail("the disc did not boot")
+    started = time.time()
+    vm.settle(q, 3, 600)
+    time.sleep(max(0, 20 - (time.time() - started)))      # TempleOS resets the keyboard early on
+    vm.press(q, "y", '"Install onto hard drive (y or n)?"')
+    vm.settle(q, 2, 120)                                  # the setup page
+    q.shot(os.path.join(WORK, "setup-page.png"))
+    if args.layout == "only":
+        vm.press(q, "1", "switching the layout on the setup page")
+        q.shot(os.path.join(WORK, "setup-page.png"))
+    vm.press(q, "ret", "accepting the setup page")
+    vm.press(q, "y", '"This erases the whole hard disk. Continue"')
+    print("1. booted the disc, accepted the setup page, installing")
+
+    deadline = time.time() + args.timeout
+    while cat_c("Tmp/GsInstalled.TXT") != b"installed":
+        if time.time() > deadline:
+            fail(f"the installer did not finish in {args.timeout}s")
+        time.sleep(15)
+    del q
+    print(f"2. the installer finished ({(time.time() - started) / 60:.0f} min)")
+
+    tool("vm.py", "boot", "--drive", "C")
+    guest("if (blkdev.boot_drv_let=='C' && Let2Drv(':')->fs_type==FSt_GLASSSEA && GsVol('C')) @DONE@",
+          "the installed system is not running from GlassSea")
+    path = healthy("after installing")
+    log = tool("glasssea.py", "log", path).stdout.decode(errors="replace")
+    if "installed" not in log:
+        fail('no "installed" snapshot')
+    print("3. the installed system boots from GlassSea on C; the volume passes check")
+
+    if args.layout == "rescue":
+        r = tool("tests/guest_test.py", "--scratch", "D", "--part", "C", "--timeout", "180", check=False)
+        print("".join("   " + l + "\n" for l in r.stdout.decode(errors="replace").splitlines()), end="")
+        if r.returncode or "partition: drive C works" not in r.stdout.decode(errors="replace"):
+            fail("the guest tests failed on the installed system:\n" + r.stderr.decode(errors="replace"))
+        print("4. the guest tests pass on the installed system")
+        if not args.quick:
+            recovery()
+        tool("vm.py", "boot", "--drive", "D")
+        guest("if (blkdev.boot_drv_let=='D' && Let2Drv(':')->fs_type==FSt_FAT32 && GsVol('C')) @DONE@",
+              "the rescue system did not boot, or cannot see the GlassSea drive")
+        print(("5." if args.quick else "9.") + " the rescue system on D boots and can read and write the GlassSea drive")
+    else:
+        names = tool("glasssea.py", "ls", path).stdout.decode(errors="replace")
+        for want in ("Kernel.BIN.C", "StartOS.HC.Z", "GlassSea/", "Adam/", "Home/"):
+            if want not in names:
+                fail(f"{want} is missing from the installed volume")
+        print("4. the volume holds the kernel, the start-up files and the GlassSea library")
+    tool("vm.py", "stop")
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

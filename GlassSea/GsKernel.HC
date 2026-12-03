@@ -73,28 +73,31 @@ U32 gsk_sha_k[64]={
 0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
 0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
 
+//HolyC's operators, tightest first:  << >>   * / %   &   ^   |   + -
+//then comparisons, && and ||. The kernel is compiled with a warning for
+//parentheses that order makes unnecessary, so this file has none.
 I64 GsKRor(I64 x,I64 n)
 {//Rotate a 32-bit value right.
-  return ((x>>n)|(x<<(32-n)))&0xFFFFFFFF;
+  return (x>>n|x<<(32-n))&0xFFFFFFFF;
 }
 
 U0 GsKShaBlk(I64 *h,U8 *p)
 {//Mix one 64-byte block into the state.
   I64 w[64],i,a,b,c,d,e,f,g,hh,t1,t2,s0,s1;
   for (i=0;i<16;i++)
-    w[i]=(p[i*4]<<24)|(p[i*4+1]<<16)|(p[i*4+2]<<8)|p[i*4+3];
+    w[i]=p[i*4]<<24|p[i*4+1]<<16|p[i*4+2]<<8|p[i*4+3];
   for (i=16;i<64;i++) {
-    s0=GsKRor(w[i-15],7)^GsKRor(w[i-15],18)^(w[i-15]>>3);
-    s1=GsKRor(w[i-2],17)^GsKRor(w[i-2],19)^(w[i-2]>>10);
+    s0=GsKRor(w[i-15],7)^GsKRor(w[i-15],18)^w[i-15]>>3;
+    s1=GsKRor(w[i-2],17)^GsKRor(w[i-2],19)^w[i-2]>>10;
     w[i]=(w[i-16]+s0+w[i-7]+s1)&0xFFFFFFFF;
   }
   a=h[0]; b=h[1]; c=h[2]; d=h[3];
   e=h[4]; f=h[5]; g=h[6]; hh=h[7];
   for (i=0;i<64;i++) {
     s1=GsKRor(e,6)^GsKRor(e,11)^GsKRor(e,25);
-    t1=(hh+s1+((e&f)^((~e)&g))+gsk_sha_k[i]+w[i])&0xFFFFFFFF;
+    t1=(hh+s1+e&f^~e&g+gsk_sha_k[i]+w[i])&0xFFFFFFFF;
     s0=GsKRor(a,2)^GsKRor(a,13)^GsKRor(a,22);
-    t2=(s0+((a&b)^(a&c)^(b&c)))&0xFFFFFFFF;
+    t2=(s0+a&b^a&c^b&c)&0xFFFFFFFF;
     hh=g; g=f; f=e;
     e=(d+t1)&0xFFFFFFFF;
     d=c; c=b; b=a;
@@ -125,14 +128,14 @@ U0 GsKSha256(U8 *data,I64 size,U8 *out)
   else
     i=128;
   for (j=0;j<8;j++)
-    tail[i-1-j]=(bits>>(j*8))&0xFF;
+    tail[i-1-j]=bits>>(j*8)&0xFF;
   GsKShaBlk(h,tail);
   if (i==128)
     GsKShaBlk(h,tail+64);
   for (i=0;i<8;i++) {
-    out[i*4]  =(h[i]>>24)&0xFF;
-    out[i*4+1]=(h[i]>>16)&0xFF;
-    out[i*4+2]=(h[i]>>8)&0xFF;
+    out[i*4]  =h[i]>>24&0xFF;
+    out[i*4+1]=h[i]>>16&0xFF;
+    out[i*4+2]=h[i]>>8&0xFF;
     out[i*4+3]=h[i]&0xFF;
   }
 }
@@ -147,7 +150,7 @@ U8 *GsKObj(CDrv *dv,I64 addr,I64 type,I64 *_size=NULL)
   BlkRead(dv,hdr,dv->drv_offset+addr,1);
   if (!MemCmp(hdr->magic,"GSOBJECT",8) && hdr->type==type) {
     blks=(hdr->size+BLK_SIZE-1)>>BLK_SIZE_BITS;
-    buf=MAlloc((blks<<BLK_SIZE_BITS)+1);
+    buf=MAlloc(blks<<BLK_SIZE_BITS+1);
     if (blks)
       BlkRead(dv,buf,dv->drv_offset+addr+1,blks);
     buf[hdr->size]=0;
@@ -169,8 +172,8 @@ Bool GsKFileFind(CDrv *dv,I64 cur_dir_clus,U8 *name,
     n/=sizeof(CGsKEntry);
     for (i=0;i<n && !res;i++)
       if (!StrCmp(e[i].name,name) &&
-	    !((fuf_flags&FUF_JUST_DIRS) && !(e[i].attr&RS_ATTR_DIR)) &&
-	    !((fuf_flags&FUF_JUST_FILES) && (e[i].attr&RS_ATTR_DIR))) {
+	    !(fuf_flags&FUF_JUST_DIRS && !(e[i].attr&RS_ATTR_DIR)) &&
+	    !(fuf_flags&FUF_JUST_FILES && e[i].attr&RS_ATTR_DIR)) {
 	MemCpy(&_res->attr,&e[i],CDIR_SIZE);
 	res=TRUE;
       }
@@ -220,7 +223,7 @@ CDirEntry *GsKFilesFind2(U8 *files_find_mask,I64 fuf_flags,CDirEntry *parent)
     tmpde=CAlloc(sizeof(CDirEntry));
     MemCpy(&tmpde->attr,&tmp[i],CDIR_SIZE);
     tmpde->parent=parent;
-    if (Bt(&fuf_flags,FUf_RECURSE) && (tmpde->attr&RS_ATTR_DIR) &&
+    if (Bt(&fuf_flags,FUf_RECURSE) && tmpde->attr&RS_ATTR_DIR &&
 	  *tmpde->name!='.') {
       tmpde->next=res;
       res=tmpde;
@@ -231,9 +234,9 @@ CDirEntry *GsKFilesFind2(U8 *files_find_mask,I64 fuf_flags,CDirEntry *parent)
       }
     } else {
       tmpde->full_name=FileNameAbs(tmpde->name);
-      if (((tmpde->attr&RS_ATTR_DIR) || !Bt(&fuf_flags,FUf_JUST_DIRS)) &&
+      if ((tmpde->attr&RS_ATTR_DIR || !Bt(&fuf_flags,FUf_JUST_DIRS)) &&
 	    !(Bt(&fuf_flags,FUf_RECURSE) && *tmpde->name=='.' &&
-	    (tmpde->attr&RS_ATTR_DIR)) &&
+	    tmpde->attr&RS_ATTR_DIR) &&
 	    FilesFindMatch(tmpde->full_name,files_find_mask,fuf_flags)) {
 	tmpde->next=res;
 	res=tmpde;
