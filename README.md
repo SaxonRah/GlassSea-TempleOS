@@ -9,7 +9,8 @@ crystal" of Revelation 4:6, a sea that never moves.
 
 Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
-exists. The TempleOS driver is not written yet.
+exists. Inside TempleOS, volumes can be read and verified by a HolyC library;
+writing, and mounting as a drive letter, are not done yet.
 
 ## Running TempleOS in a VM
 
@@ -61,6 +62,25 @@ writes must pass `check`.
 
 Other commands: `ls`, `cat`, `get`, `rm`, `log`, `policy`, `info`. Tests:
 `python -m unittest discover tests`.
+
+## GlassSea inside TempleOS
+
+`GlassSea/` holds the HolyC side. So far it is a read-only library, not yet a
+drive letter: `Sha256.HC` and `GlassSea.HC`, which opens a volume stored in a
+file and verifies every hash it follows.
+
+    #include "T:/Sha256"
+    #include "T:/GlassSea"
+    CGsVol *v=GsOpen("T:/Gs.BIN");
+    GsDir(v);  GsType(v,"/Hello.HC");  GsExe(v,"/Hello.HC");  GsLog(v);
+
+`tests/guest_test.py` checks it against the reference implementation. With the
+VM running at a command prompt, it builds a volume and a disc, runs the HolyC
+code in the guest, and compares every hash and file the guest reports with the
+host's view.
+
+    python tests/guest_test.py
+    python tests/guest_test.py --tree src      # verify the whole TempleOS tree
 
 ## Things worth knowing
 
