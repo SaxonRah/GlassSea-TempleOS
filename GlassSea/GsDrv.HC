@@ -468,6 +468,21 @@ public Bool GsKernelIns(U8 drv_let)
   return TRUE;
 }
 
+U0 GsMbrFix(CGsVol *v)
+{//TempleOS's master boot loader keeps its second stage in a file and the
+//file's disk address in the master boot record. If that file is on this
+//volume and has moved, install the boot loader again.
+  CMasterBoot mbr;
+  CGsEntry e;
+  I64 *lba;
+  if (!v->pdv || !GsFind(v,BOOT_DIR_BOOTMHD2_BIN_C,&e))
+    return;
+  ATAReadBlks(v->pdv->bd,&mbr,0,1);
+  lba=mbr.code+(BMHD_DAP_BLK-BMHD_CODE);
+  if (v->base<=*lba<v->base+v->blocks && *lba!=v->base+e.addr+1)
+    BootMHDIns(v->pdv->drv_let);
+}
+
 public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
 {//Reclaim space on a mounted GlassSea drive. keep=N forgets all but the
 //newest N snapshots. On a volume TempleOS boots from, the states the boot
@@ -509,6 +524,7 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
     }
     if (v->pdv && GsBootable(v))
       GsBootCodeIns(v);	//The kernel file has moved
+    GsMbrFix(v);
     "%C: %d KB in the log before, %d KB after\n",drv_let,before>>1,GsLive(v)>>1;
   }
   Free(rec);

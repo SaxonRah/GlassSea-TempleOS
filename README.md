@@ -252,6 +252,50 @@ Limits:
 - The GlassSea system carries its own copy of the driver in `D:/GlassSea`.
   Drive Q's volume file still lives on `C:`.
 
+### The GlassSea TempleOS disc
+
+All of the above can be packed into an install disc of your own: stock
+TempleOS V5.03 with the kernel patch built in, the GlassSea library on board,
+and an installer that puts TempleOS on GlassSea.
+
+    python gs_iso.py
+
+It brings the patch and library on your `C:` up to date (`gs_install.py`),
+then has TempleOS build the disc itself, the way its own `DoDistro` does:
+compile a CD kernel, gather the tree, write a RedSea ISO. The result is copied
+out to `build/GlassSeaOS.ISO` (about 17 MB) and then tested in a second VM
+with a blank disk of its own, so your working VM is left alone: boot the
+disc, install with the default settings, boot the installed system, run the
+guest tests on it, boot the rescue system. `--all` also tests the other disk
+layout, `--no-test` only builds.
+
+The disc itself is RedSea and boots straight into TempleOS, as the stock one
+does. Answer `y` to "Install onto hard drive" and you get a setup page:
+
+| key | setting | choices |
+| --- | --- | --- |
+| `1` | Disk layout | GlassSea + rescue (default), or GlassSea only |
+| `2` | Rescue size | 10, 25 (default) or 50 % of the disk |
+| `3` | Snapshots | after each good boot (default), after every write, or only when you ask |
+| `4` | Start-up tour | don't ask (default), or offer it |
+
+`ENTER` installs, `ESC` leaves everything alone. The installer erases the
+disk, makes `C:` a GlassSea partition, copies TempleOS onto it, builds the
+kernel and boot code, and takes a snapshot called `installed`. With the
+rescue layout `D:` is a plain FAT32 TempleOS with the same patched kernel; it
+is entry 2 in the boot menu, and it can mount, read, repair and roll back
+`C:`. Every setting can be changed later: `GsPolicySet` for snapshots,
+`C:/Home/Once.HC` for the tour.
+
+To try the disc by hand in a VM of its own, without touching your usual one
+(PowerShell: `$env:TOS_ISO="build/GlassSeaOS.ISO"` and so on):
+
+    TOS_ISO=build/GlassSeaOS.ISO TOS_DISK=build/try.qcow2 TOS_RUN=build/try-run python vm.py install
+
+TempleOS's own installer is still on the disc, as `::/Misc/OSInstallStock`.
+The disc contains TempleOS, so it is yours to build, like `TempleOS.ISO` it
+is not kept in this repository.
+
 ### Testing
 
 `tests/guest_test.py` checks the HolyC code against the reference
@@ -267,6 +311,10 @@ always test the code you have checked out.
 
     python tests/guest_test.py
     python tests/guest_test.py --tree src      # also verify the whole TempleOS tree
+
+`tests/iso_test.py` installs from the built disc into a blank second VM and
+checks the result (`--layout only` for the GlassSea-only layout); `gs_iso.py`
+runs it after every build.
 
 ## Things worth knowing
 

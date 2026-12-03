@@ -20,7 +20,8 @@
 Control goes through QMP on 127.0.0.1:TOS_QMP_PORT (default 4444), so any of
 this can be driven from other scripts. The guest's COM1 is on TOS_SERIAL_PORT
 (default 4445), and the live disk is served read-only over NBD on
-TOS_NBD_PORT (default 4446) for redsea.py. Other env: TOS_ISO, TOS_DISK, TOS_MEM (MB), TOS_CPUS,
+TOS_NBD_PORT (default 4446) for redsea.py. To run a second VM beside the first, give it
+its own TOS_DISK, TOS_RUN and three ports. Other env: TOS_ISO, TOS_DISK, TOS_MEM (MB), TOS_CPUS,
 TOS_DISK_SIZE, TOS_ACCEL (e.g. whpx, kvm, hvf, tcg), TOS_AUDIO (e.g. dsound, pa),
 TOS_QEMU_DIR (folder holding qemu-system-x86_64).
 """
@@ -28,8 +29,8 @@ import argparse, json, os, shutil, socket, subprocess, sys, time
 
 WIN = os.name == "nt"
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUN = os.path.join(HERE, "run")
 E = os.environ.get
+RUN = E("TOS_RUN", os.path.join(HERE, "run"))
 DISK = E("TOS_DISK", os.path.join(HERE, "disk", "temple.qcow2"))
 MEM, CPUS, DISK_SIZE = E("TOS_MEM", "2048"), E("TOS_CPUS", "2"), E("TOS_DISK_SIZE", "2G")
 QMP_PORT, SERIAL_PORT = int(E("TOS_QMP_PORT", "4444")), int(E("TOS_SERIAL_PORT", "4445"))

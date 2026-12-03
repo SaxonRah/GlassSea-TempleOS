@@ -19,6 +19,8 @@ It only touches D:/GsTest.
   --tree DIR     also import a host folder (for example the extracted TempleOS
                  source) into the part 1 volume
   --timeout N    seconds to wait for each part (default 300)
+  --scratch X    FAT32 drive whose /Home holds result files and test volumes
+  --part X       the GlassSea partition part 4 uses
 """
 import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
 
@@ -27,6 +29,8 @@ sys.path.insert(0, ROOT)
 import glasssea as gs
 
 FAILS = []
+SCRATCH = "C"        # a FAT32 drive with a /Home directory, for result files and test volumes
+PART = "D"           # the GlassSea partition for part 4
 
 
 def tool(name, *args, check=True):
@@ -53,7 +57,7 @@ def run_guest(script, outfile, run_id, work, timeout):
     got, start, retries = "", time.time(), 2
     while time.time() < start + timeout:
         time.sleep(3)
-        r = tool("redsea.py", "cat", "vm", f"Home/{outfile}", check=False)
+        r = tool("redsea.py", "cat", "vm", f"Home/{outfile}", "--drive", SCRATCH, check=False)
         got = r.stdout.decode("latin-1")
         if r.returncode == 0 and got.rstrip().endswith("DONE"):
             if got.startswith(f"RUN {run_id}\n"):
@@ -71,7 +75,7 @@ def pull(name, work):
     """Copy a file out of the running guest's C:/Home."""
     path = os.path.join(work, name)
     with open(path, "wb") as f:
-        f.write(tool("redsea.py", "cat", "--raw", "vm", f"Home/{name}").stdout)
+        f.write(tool("redsea.py", "cat", "--raw", "vm", f"Home/{name}", "--drive", SCRATCH).stdout)
     return path
 
 
@@ -233,7 +237,7 @@ def part_drive(args, run_id, work):
     expect("running a HolyC file from the drive", fact.get("EXE"), "33")
     expect("FilesFind after deleting", fact.get("COUNT"), "3")
     expect("block reads work, block writes are refused", fact.get("CFILE"), "1 0")
-    back = tool("redsea.py", "cat", "vm", "Home/GsBack.HC", check=False)
+    back = tool("redsea.py", "cat", "vm", "Home/GsBack.HC", "--drive", SCRATCH, check=False)
     expect("Copy from the drive back to C:", back.stdout, b"I64 gs_d_probe=11*3;\n")
     if len(FAILS) == before:
         print(f"drive: a mounted volume works with CopyTree, Copy, Del, FileRead, FileWrite and ExeFile ({secs:.0f}s)")
@@ -243,7 +247,7 @@ def part_partition(args, run_id, work):
     got, secs = run_guest("GsPTest", "GsPOut.TXT", run_id, work, args.timeout)
     lines = got.split("\n")
     if "NOPART" in lines:
-        print("partition: skipped, drive D is not a GlassSea partition (see gs_partition.py)")
+        print(f"partition: skipped, drive {PART} is not a GlassSea partition (see gs_partition.py)")
         return
     fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
     before = len(FAILS)
@@ -251,13 +255,13 @@ def part_partition(args, run_id, work):
     para = b"GlassSea is a sea of glass. " * 200
     seq, tail, root = (fact.get("P") or "0 0 -").split()
     d = os.path.join(work, "partD.gs")                    # just the part of the partition in use
-    tool("redsea.py", "raw", "vm", d, "--drive", "D", "--blocks", tail)
+    tool("redsea.py", "raw", "vm", d, "--drive", PART, "--blocks", tail)
     healthy("partition volume", d)
     v = gs.Volume(d)
     expect("P head", (str(v.seq), str(v.tail), v.root[2].hex()), (seq, tail, root))
     expect("snapshot taken on the partition", f"ptest {run_id}" in [c["name"] for c in v.commits()], True)
     v.f.close()
-    expect("drive D is a hard disk partition", fact.get("PART"), "1")
+    expect("it is a hard disk partition", fact.get("PART"), "1")
     expect("files", [n for n in names(d) if n.startswith("GsTest/")],
            ["GsTest/", "GsTest/Hello.HC", "GsTest/Sub/", "GsTest/Sub/Deep/", "GsTest/Sub/Deep/Big.BIN", "GsTest/Sub/Note.TXT",
             "GsTest/Text.TXT", "GsTest/Z.TXT.Z"])
@@ -267,14 +271,18 @@ def part_partition(args, run_id, work):
     expect("block read of a file on the partition", fact.get("CFILE"), "1")
     expect("running a HolyC file from the partition", fact.get("EXE"), "33")
     if len(FAILS) == before:
-        print(f"partition: drive D works as a GlassSea partition and passes check ({secs:.0f}s)")
+        print(f"partition: drive {PART} works as a GlassSea partition and passes check ({secs:.0f}s)")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree")
     ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--scratch", default="C", help="FAT32 drive with a /Home directory for results (default C)")
+    ap.add_argument("--part", default="D", help="GlassSea partition for part 4 (default D)")
     args = ap.parse_args()
+    global SCRATCH, PART
+    SCRATCH, PART = args.scratch.upper(), args.part.upper()
     run_id = random.randrange(1, 1 << 30)
     work = tempfile.mkdtemp(prefix="gstest")
     src, disc = os.path.join(work, "src"), os.path.join(work, "disc")
@@ -311,7 +319,8 @@ def main():
     for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
-        f.write(f"#define GS_RUN_ID {run_id}\n")
+        f.write(f"#define GS_RUN_ID {run_id}\n#define GS_SCRATCH \"{SCRATCH}:/Home\"\n"
+                f"#define GS_PART '{PART}'\n#define GS_PDIR \"{PART}:/GsTest\"\n")
     iso = os.path.join(work, "gstest.iso")
     tool("redsea.py", "mkiso", iso, disc)
     tool("vm.py", "cd", iso)
