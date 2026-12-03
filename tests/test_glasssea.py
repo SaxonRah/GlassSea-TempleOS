@@ -70,7 +70,7 @@ class Case(unittest.TestCase):
         self.write("New.HC", "1;")
         self.run_ok("put", self.vol, self.src, "/")
         self.run_ok("rm", self.vol, "Sub/Note.TXT")
-        self.assertEqual(self.run_ok("diff", self.vol, "one").split(b"\n")[:3],
+        self.assertEqual(self.run_ok("diff", self.vol, "one").splitlines()[:3],
                          [b"M Hello.HC", b"A New.HC", b"D Sub/Note.TXT"])
         self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC", "--at", "one"), b'"Hello\\n";\n')
         self.run_ok("rollback", self.vol, "one")
