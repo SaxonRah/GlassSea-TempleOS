@@ -5,3 +5,4 @@
 *.ISO
 *.qcow2
 __pycache__/
+/src
