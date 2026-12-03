@@ -6,6 +6,7 @@ with `--help`.
 ## vm.py: TempleOS VMs under QEMU
 
     python vm.py install          # boot a disc with a new blank disk attached
+    python vm.py start            # boot from the hard disk and leave the boot menu to you
     python vm.py boot             # start (or reset) and wait at the command prompt
     python vm.py boot --drive D   # choose entry 2 in the boot menu
     python vm.py stop
@@ -55,7 +56,8 @@ in a file, with no VM involved.
     python glasssea.py rollback gs.img "stock 5.03"
     python glasssea.py check gs.img                   # verify every hash
 
-Also `ls`, `cat`, `get`, `rm`, `log`, `policy`, `compact`, `info`. To look at
+Also `ls`, `cat`, `get`, `rm`, `log`, `policy`, `compact`, `info`. `ls`, `cat`
+and `get` take `--at REF` to read from a snapshot. To look at
 a GlassSea partition of a VM, copy it out first:
 
     python redsea.py raw vm c.gs --drive C

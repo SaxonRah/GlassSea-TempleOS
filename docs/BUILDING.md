@@ -8,7 +8,8 @@
 - QEMU, with `qemu-system-x86_64` and `qemu-img` on the PATH or in
   `C:\Program Files\qemu`, or wherever `TOS_QEMU_DIR` points.
 - `TempleOS.ISO`, the stock TempleOS V5.03 disc, next to `build.py`.
-- About 1 GB of disk space and, the first time, 15 to 30 minutes.
+- About 1 GB of disk space and about half an hour. Later runs skip the
+  stock install.
 
 On Windows, some QEMU installers leave out DLLs that QEMU needs. If QEMU
 exits at once with code `0xC0000135`, a DLL is missing: run
@@ -42,6 +43,9 @@ DLL in QEMU's folder.
 | `--quick` | test one install, without the recovery tests |
 | `--fresh` | reinstall the build VM from `TempleOS.ISO` first |
 | `--headless` | no QEMU windows |
+
+A build is not byte-for-byte repeatable: file dates on the disc are those of
+the build, so two builds of the same source have different checksums.
 
 ## After changing something
 

@@ -1,10 +1,9 @@
-# GlassSea on-disk format, version 1 (draft)
+# GlassSea on-disk format, version 1
 
-Status: draft. `glasssea.py` in the repository root implements this document
-and `tests/` exercises it; where the two disagree, that is a bug in one of
-them. `GlassSea/GlassSea.HC` implements it inside TempleOS, and `GlassSea/GsDrv.HC`
-mounts a volume as a drive letter. Decisions taken so far are recorded
-in section 11.
+Three implementations follow this document: `glasssea.py` on the host (the
+reference; `tests/` exercises it), `GlassSea/GlassSea.HC` inside TempleOS, and
+the read-only reader compiled into the kernel, `GlassSea/GsKernel.HC`. Where
+they disagree with it or with each other, that is a bug.
 
 ## 1. What GlassSea is
 
@@ -28,12 +27,10 @@ can read in a hex dump.
 
 ### Not in version 1
 
-- Reclaiming space. The volume fills up and stays full until it is compacted
-  (section 9).
 - Partial file writes (`FOpen`/`FBlkWrite`). Files are written whole, which is
   how nearly all TempleOS code already writes them.
-- Booting from GlassSea. Space is reserved for it (section 10).
 - Hard links, permissions, or anything else RedSea does not have.
+- Rebuilding a head when both head slots are lost (section 9).
 
 ## 2. Conventions
 
@@ -52,7 +49,9 @@ can read in a hex dump.
     block 0        boot block      written once at format time
     block 1        head slot A     the only blocks that are ever rewritten
     block 2        head slot B
-    blocks 3-15    reserved        (boot loader support, section 10)
+    block 3        boot record     only on a volume TempleOS boots from (section 10)
+    block 4        kernel table    likewise
+    blocks 5-15    reserved
     block 16 ...   the log         objects, appended one after another
     ... tail       free space
 
@@ -85,7 +84,8 @@ against `hash`.
 | 32     | 8    | `log_start` | 16                                           |
 | 40     | 8    | `unique_id` | Random, set at format time                   |
 | 48     | 8    | `created`   | `CDate`                                      |
-| 56     | 454  | reserved    | Boot code may live here later                |
+| 56     | 34   | reserved    |                                              |
+| 90     | 420  | boot code   | On a volume TempleOS boots from (section 10) |
 | 510    | 2    | `sig2`      | `0xAA55`                                     |
 
 ### Head slots (blocks 1 and 2)
@@ -108,8 +108,7 @@ does *not* hold the current head.
 | 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
 
 **Mounting:** read both slots, discard any whose `check` is wrong, and use the
-one with the larger `seq`. If neither is valid the volume is not mountable
-(a scan of the log can rebuild a head; see section 9).
+one with the larger `seq`. If neither is valid the volume is not mountable.
 
 ## 6. Objects
 
@@ -132,8 +131,8 @@ object starts immediately after.
 The payload starts at block `addr + 1` and is contiguous. A file's data can be
 handed to a loader as "N blocks starting here", exactly as with RedSea.
 
-Headers make the log self-describing. Starting at block 16, a tool can walk
-from object to object using `size` alone, which is what makes checking,
+Headers make the log self-describing. Starting at the head's `start`, a tool
+can walk from object to object using `size` alone, which is what makes checking,
 recovery and compaction possible without trusting any directory.
 
 ### Blob (type 1)
@@ -185,7 +184,7 @@ A commit is a named snapshot. The payload is one block:
 | 96     | 8    | `datetime` | `CDate`                                         |
 | 104    | 8    | `flags`    | Bit 0: made automatically                       |
 | 112    | 144  | `name`     | Zero-terminated label, free text                |
-| 256    | 256  | reserved   | Boot information lives here later               |
+| 256    | 256  | reserved   |                                                 |
 
 Hash: SHA-256 of the payload with both `addr` fields set to zero.
 
@@ -196,8 +195,9 @@ Commits form a chain through `parent`, newest first, starting from the head's
 
 **Read a file.** Start at the head's `root`. For each path component, read the
 tree, find the entry, follow it. Read the blob's payload. Verify hashes on the
-way (the driver may make verification optional for speed; the checker never
-does).
+way. `glasssea.py` and the HolyC library check every object they read against
+the hash in the pointer that led to it. The reader inside the kernel, which
+only serves the boot drive until the library has loaded, does not.
 
 **Write a file.**
 
@@ -210,8 +210,14 @@ does).
 If the new bytes hash to the same value as the entry being replaced, nothing is
 written at all.
 
-Delete, rename and make-directory are the same procedure with a different edit
-to the tree.
+Delete and make-directory are the same procedure with a different edit to the
+tree. (TempleOS has no rename call; it copies and deletes.)
+
+Several changes can be written as one batch: the blobs are appended as they
+come, each changed directory is appended once at the end, and one head write
+makes all of it current. Copying TempleOS's `Adam` and `Kernel` trees (213
+files) one write at a time leaves 639 superseded directory objects behind; as
+a batch it leaves none. This is only a matter of when objects are written.
 
 **Snapshot.** Append a commit whose `root` is the head's current `root` and
 whose `parent` is the head's current `commit`; write a new head pointing at it.
@@ -222,15 +228,14 @@ without being asked for:
 | Bit | Meaning when set                                              |
 |----:|---------------------------------------------------------------|
 | 0   | Snapshot after every write (every single change is undoable)  |
-| 1   | Snapshot after each successful boot (once booting is supported) |
+| 1   | Snapshot after each successful boot (section 10)              |
 
 With no bits set, snapshots happen only on request. The policy is chosen when
 the volume is formatted and can be changed at any time, because it lives in the
 head, which is rewritten on every write anyway. Changing it never invalidates
 anything: both policies produce the same objects, only more or fewer commits.
-Commits made by policy have `flags` bit 0 set, so listings can hide them and
-compaction can thin them out (for example, keep every automatic commit from
-the last day and one per day before that).
+Commits made automatically have `flags` bit 0 set, so listings can hide
+them (`glasssea.py log` does, unless given `--all`).
 
 With bit 0 set, a file write appends the blob, the trees and a commit, then
 writes the head once, pointing at all of it.
@@ -271,7 +276,7 @@ across the end. `wrap` is 0 when the log does not go round, and it can go
 round at most once: free space is exactly the blocks not in the log, and an
 append that would run into `start` fails with "volume full".
 
-A volume written before this section existed has `start` 0, which means 16.
+A `start` of 0 is read as 16.
 
 ### Compaction
 
@@ -309,14 +314,15 @@ Checking walks the log from `start` to `tail` by headers (going round at
 from every commit to confirm that each pointer lands on an object with the
 right hash.
 
-**Recovery** (not implemented): if both head slots are lost, scan for the
-commit or root tree with the highest `seq` and rebuild a head from it.
+**Recovery** (not implemented): if both head slots are lost, the log still
+holds everything. A tool could scan for the commit or root tree with the
+highest `seq` and rebuild a head from it.
 
 ## 10. Booting
 
 TempleOS's boot loader does not understand file systems: the kernel's block
 address and length are patched into the boot code when the kernel is
-installed. GlassSea supports that as it stands:
+installed. GlassSea works the same way:
 
 - a blob's payload is contiguous and block-aligned, so "load N blocks from
   address A" loads a kernel;
@@ -325,18 +331,22 @@ installed. GlassSea supports that as it stands:
   jump bytes at the start. Everything GlassSea stores there lies in bytes 3
   to 55.
 
-So TempleOS's own `BootHDIns` installs a kernel on a GlassSea partition
-unchanged. A partition holding a volume has type byte 0x47 in the partition
-table.
+The boot code GlassSea puts there (`GlassSea/GsBootHD.HC`) is TempleOS's own
+with one step added in front, which uses the kernel table below. TempleOS's
+unmodified boot code also boots a GlassSea partition, without that step.
 
-Blobs are never moved or overwritten, so the kernel a boot block points at
-stays valid whatever is written afterwards, including newer kernels.
+A partition holding a volume has type byte 0x47 in the partition table.
+
+Blobs are never overwritten, so the kernel a boot block points at stays valid
+whatever is written afterwards, including newer kernels, until compaction
+moves it; compaction then points the boot code at its new place.
+
+Two more mutable blocks let a boot that does not finish be noticed and
+undone: one for the files, one for the kernel.
 
 ### Boot record (block 3)
 
-A volume that TempleOS boots from keeps one more mutable block, so that a
-boot which does not finish can be noticed and undone. It is written only for
-the volume actually being booted.
+Written only on the volume actually being booted.
 
 | Offset | Size | Field       | Meaning                                         |
 |-------:|-----:|-------------|-------------------------------------------------|
@@ -407,40 +417,12 @@ The protocol:
 The verified hash of the good kernel is checked in step 2, when the driver
 reads it back, not in step 1.
 
-## 11. Decisions
+## 11. Choices made
 
-1. ~~Hash function.~~ Decided: SHA-256, full 32-byte hashes.
-2. ~~When snapshots happen.~~ Decided: configurable, see "Snapshot policy" in
-   section 7.
-3. ~~Name length.~~ Decided: RedSea's 37 characters, so `CDirEntry` works
-   unchanged. The reserved bytes in each entry leave room to extend it.
-4. ~~Default volume size.~~ Decided: 256 MB for the first stage, when GlassSea
-   lives in a file on `C:`.
-
-None of these are baked in deeply; all four can be revisited.
-
-## 12. Build order
-
-1. **Host tool first.** A Python `glasssea.py` that can format a volume, add
-   files, list, read, snapshot, roll back, diff and check. It is the executable
-   version of this document and the referee for everything after it.
-2. **Read-only HolyC driver.** Mount a volume made by the host tool and read
-   from it inside TempleOS (`Dir`, `Type`, `#include`).
-3. **Writes, snapshots, rollback and diff in HolyC.** Every volume TempleOS
-   writes must pass the host tool's check.
-4. **A real partition.**
-5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
-
-All five stages are done: a volume can live in a file on `C:` or fill a disk
-partition, and moving between the two is a block-for-block copy that leaves
-every hash unchanged. The drive
-letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel
-and routes its cases through function pointers set by `GsDrv.HC`.
-
-Every file write changes each directory on the path to the root. Written one
-at a time, that appends a fresh copy of each of them per write: copying
-TempleOS's `Adam` and `Kernel` trees (213 files) that way left 639 superseded
-directory objects behind. The HolyC library therefore groups changes into
-batches (`GsBegin`/`GsEnd`): changed directories are kept in memory and each is
-written once, followed by a single head update. This is purely a matter of
-when objects are written; the on-disk format is unchanged.
+- **Hash:** SHA-256, the full 32 bytes.
+- **Snapshots:** when asked, after every write, or after each good boot; a
+  setting in the head (section 7).
+- **Names:** RedSea's 37 characters, so `CDirEntry` works unchanged. The
+  reserved bytes in each entry leave room to extend it.
+- **Block addresses** count from the start of the volume, so a volume is the
+  same bytes in a file and on a partition.

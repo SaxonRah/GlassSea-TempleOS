@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """vm.py - run and script a TempleOS VM under QEMU (stdlib only; Windows, Linux, macOS).
 
-  vm.py install [--headless]   boot the ISO with a fresh disk attached (run the installer)
+  vm.py install [--headless]   boot the disc with a new blank disk attached (run the installer)
   vm.py start [--headless] [--cd X]  boot from the installed disk
   vm.py boot [--headless] [--drive D]
                                start (or reset) and wait at the TempleOS command prompt:

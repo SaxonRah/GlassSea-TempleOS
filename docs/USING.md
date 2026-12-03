@@ -2,8 +2,9 @@
 
 ## Installing
 
-Boot `TempleOS-GlassSea.ISO`. It starts TempleOS straight from the disc, as
-the stock one does. Answer `y` to "Install onto hard drive" for the setup
+Boot `TempleOS-GlassSea.ISO` in a VM with a blank hard disk (the README has
+a QEMU command line; with this repository, `python vm.py install`). It starts
+TempleOS straight from the disc, as the stock one does. Answer `y` to "Install onto hard drive" for the setup
 page:
 
 | Key | Setting | Choices |
@@ -24,8 +25,10 @@ hard disk.**
 
 TempleOS's own installer is still on the disc: `#include "::/Misc/OSInstallStock";`
 
-In a VM run by this repository: `python vm.py install`, then
-`python vm.py boot` ([TOOLS.md](TOOLS.md)).
+After installing, boot from the hard disk: with plain QEMU, the same command
+line without `-boot once=d`; with this repository, `python vm.py boot`
+([TOOLS.md](TOOLS.md)). The boot menu offers drive C (and D, the rescue
+system, if you chose that layout).
 
 ## Everyday use
 
@@ -43,7 +46,8 @@ almost nothing: no file is copied.
 
 A snapshot is referred to by its name (the newest one, if several share it),
 by `"~N"` for the Nth one back (`"~0"` is the newest), or `"head"` for the
-files as they are now.
+files as they are now. `GsLog` shows every snapshot, including the unnamed
+ones the "after every write" setting makes.
 
 ### What changed
 
@@ -116,7 +120,8 @@ The states the boot fall-back needs are always kept.
 
     GsFmtDrv('D');                         // erases partition D, makes it GlassSea
 
-A partition made this way is attached under its own letter at every boot.
+It asks first. A partition made this way is attached under its own letter at
+every boot.
 
 A volume can also live in a file on any drive and be mounted as drive Q, R
 or S (the letters TempleOS reserves for writable file-backed drives):
