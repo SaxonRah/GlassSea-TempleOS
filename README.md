@@ -14,31 +14,41 @@ glass, like crystal" of Revelation 4:6.
 - If a new kernel does not start, the next boot loads the previous one.
 - The rest is stock TempleOS. `Dir`, `Copy`, `Ed`, `#include` work as always.
 
-## Build the disc
-
-You need Python 3, [QEMU](https://www.qemu.org/), and `TempleOS.ISO` (the
-stock V5.03 disc) next to `build.py`. Then:
-
-    python build.py
-
-This installs stock TempleOS in a VM, patches its kernel, has it write
-`build/TempleOS-GlassSea.ISO`, and tests that disc in a second VM. Nothing has
-to be typed into TempleOS. Details: [docs/BUILDING.md](docs/BUILDING.md).
-
 ## Try it
 
-    python vm.py install
+Download `TempleOS-GlassSea.ISO` from the
+[releases](https://github.com/SaxonRah/GlassSea-TempleOS/releases) and boot
+it in [QEMU](https://www.qemu.org/):
 
-boots the disc in a new VM. Answer `y` to "Install onto hard drive", pick your
-settings on the setup page, and reboot when it says so. From then on
-`python vm.py boot` starts it. The disc also works in any other VM or on real
-hardware TempleOS supports.
+    qemu-img create -f qcow2 glasssea.qcow2 2G
+    qemu-system-x86_64 -machine pc -m 2048 -smp 2 -rtc base=localtime -drive file=glasssea.qcow2,format=qcow2,if=ide -cdrom TempleOS-GlassSea.ISO -boot once=d
+
+It starts TempleOS from the disc. Answer `y` to "Install onto hard drive",
+pick your settings on the setup page, and reboot when it says so. (Answer `n`
+to look around without installing.) Installing erases the virtual disk. It
+has only been tested under QEMU.
+
+On the installed system:
 
     GsSnap(GsVol('C'),"before I break it");   // take a snapshot
     Ed("C:/Kernel/KMain.HC.Z");               // change anything
     GsDiff(GsVol('C'),"before I break it");   // M Kernel/KMain.HC.Z
     GsKernel;                                 // rebuild and install the kernel
     GsRollback(GsVol('C'),"before I break it");
+
+More in [docs/USING.md](docs/USING.md).
+
+## Build the disc yourself
+
+You need Python 3, QEMU, and `TempleOS.ISO` (the stock V5.03 disc) next to
+`build.py`. Then:
+
+    python build.py
+
+This installs stock TempleOS in a VM, patches its kernel, has it write
+`build/TempleOS-GlassSea.ISO`, and tests that disc in a second VM. Nothing has
+to be typed into TempleOS. `python vm.py install` then boots your disc in a
+new VM. Details: [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Documentation
 
@@ -63,6 +73,9 @@ hardware TempleOS supports.
     tests/          host tests, guest tests, and the disc test
     docs/
 
-TempleOS itself is not in this repository, and neither is the disc you build:
-both contain Terry A. Davis's public domain TempleOS, and the stock ISO is the
-authoritative source for it.
+TempleOS itself is not in this repository; the stock ISO is the authoritative
+source for it. The built disc is attached to releases.
+
+## License
+
+Public domain, like TempleOS itself, which is the work of Terry A. Davis.

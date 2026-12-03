@@ -2,25 +2,30 @@
 """Run the HolyC GlassSea code inside the TempleOS VM and check it against the
 reference implementation.
 
-Needs the VM running and sitting at a command prompt (vm.py start, press 1,
-answer the tour question). Then:   python tests/guest_test.py
+Needs a VM with the GlassSea kernel patch sitting at a command prompt
+(python vm.py boot). Then:   python tests/guest_test.py
+The VM is the one TOS_VM names; build.py and disc_test.py run this for theirs.
 
 Part 1 (read): the guest reads a volume made on the host; every hash, file and
 directory it reports must match the host's view.
-Part 2 (write): the guest formats and changes volumes on C:; the host pulls
+Part 2 (write): the guest formats and changes volumes on the scratch drive; the host pulls
 them out, runs `glasssea.py check` on each, and compares their contents.
 Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
 drive R and uses it through ordinary TempleOS commands. Skipped on a stock
 kernel.
-Part 4 (partition): if drive D has been made a GlassSea partition
-(as on a system installed from the disc), the guest uses it and the host checks the partition itself.
-It only touches D:/GsTest.
+Part 4 (partition): if the --part drive is a GlassSea partition, the guest
+uses it and the host checks the partition itself. It only touches /GsTest
+there. Skipped otherwise.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
                  source) into the part 1 volume
   --timeout N    seconds to wait for each part (default 300)
   --scratch X    FAT32 drive whose /Home holds result files and test volumes
-  --part X       the GlassSea partition part 4 uses
+                 (default C)
+  --part X       the GlassSea partition part 4 uses (default D)
+
+On a system installed from the disc with the rescue layout, C is GlassSea and
+D is FAT32:   python tests/guest_test.py --scratch D --part C
 """
 import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
 
