@@ -7,8 +7,9 @@ whole system back is just pointing at an older root. The name is the
 counterpart to TempleOS's own RedSea file system: the "sea of glass, like
 crystal" of Revelation 4:6, a sea that never moves.
 
-Status: the VM tooling works and the on-disk format is drafted in
-[docs/FORMAT.md](docs/FORMAT.md). The file system itself is not written yet.
+Status: the VM tooling works, the on-disk format is drafted in
+[docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
+exists. The TempleOS driver is not written yet.
 
 ## Running TempleOS in a VM
 
@@ -42,6 +43,24 @@ the VM is stopped. `.Z` files are expanded on the way out.
     python redsea.py cat vm Home/Registry.HC.Z
     python redsea.py get vm Kernel kernel-src
     python redsea.py get TempleOS.ISO / templeos-src     # the full V5.03 source tree
+
+## GlassSea on the host
+
+`glasssea.py` is the reference implementation of the format in
+[docs/FORMAT.md](docs/FORMAT.md). It works on a volume file, with no VM
+involved, and is the referee for the HolyC driver to come: any volume TempleOS
+writes must pass `check`.
+
+    python glasssea.py mkfs gs.img --size 256M
+    python glasssea.py put  gs.img src /            # import a folder
+    python glasssea.py snap gs.img "stock 5.03"
+    python glasssea.py put  gs.img Fixed.HC Kernel/KMain.HC
+    python glasssea.py diff gs.img "stock 5.03"     # M Kernel/KMain.HC
+    python glasssea.py rollback gs.img "stock 5.03"
+    python glasssea.py check gs.img
+
+Other commands: `ls`, `cat`, `get`, `rm`, `log`, `policy`, `info`. Tests:
+`python -m unittest discover tests`.
 
 ## Things worth knowing
 

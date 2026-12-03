@@ -1,0 +1,140 @@
+"""Tests for the GlassSea reference implementation. Run: python -m unittest discover tests"""
+import os, subprocess, sys, tempfile, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import glasssea as gs
+
+BLK = 512
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.vol = os.path.join(self.dir.name, "t.gs")
+        self.src = os.path.join(self.dir.name, "src")
+        os.makedirs(os.path.join(self.src, "Sub"))
+        self.write("Hello.HC", '"Hello\\n";\n')
+        self.write("Sub/Note.TXT", "note")
+        self.write("Sub/Big.BIN", os.urandom(5000))
+        self.run_ok("mkfs", self.vol, "--size", "8M")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, rel, data):
+        with open(os.path.join(self.src, *rel.split("/")), "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+
+    def run_gs(self, *args):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "glasssea.py"), *args], capture_output=True)
+
+    def run_ok(self, *args):
+        r = self.run_gs(*args)
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        return r.stdout
+
+    def healthy(self):
+        out = self.run_ok("check", self.vol).decode()
+        self.assertIn("volume is healthy", out)
+        return out
+
+    def state(self):
+        v = gs.Volume(self.vol)
+        v.f.close()
+        return v
+
+    def poke(self, offset, data):
+        with open(self.vol, "r+b") as f:
+            f.seek(offset)
+            f.write(data)
+
+    def test_roundtrip(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC"), b'"Hello\\n";\n')
+        with open(os.path.join(self.src, "Sub", "Big.BIN"), "rb") as f:
+            self.assertEqual(self.run_ok("cat", self.vol, "Sub/Big.BIN"), f.read())
+        self.healthy()
+
+    def test_unchanged_put_writes_nothing(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        before = self.state()
+        self.assertEqual(self.run_ok("put", self.vol, self.src, "/").strip(), b"no changes")
+        after = self.state()
+        self.assertEqual((before.tail, before.seq), (after.tail, after.seq))
+
+    def test_snapshot_diff_rollback(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.write("Hello.HC", '"Changed\\n";\n')
+        self.write("New.HC", "1;")
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("rm", self.vol, "Sub/Note.TXT")
+        self.assertEqual(self.run_ok("diff", self.vol, "one").split(b"\n")[:3],
+                         [b"M Hello.HC", b"A New.HC", b"D Sub/Note.TXT"])
+        self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC", "--at", "one"), b'"Hello\\n";\n')
+        self.run_ok("rollback", self.vol, "one")
+        self.assertEqual(self.run_ok("cat", self.vol, "Hello.HC"), b'"Hello\\n";\n')
+        self.assertEqual(self.run_ok("diff", self.vol, "one"), b"")
+        # the rollback itself is undoable: the pre-rollback state was snapshotted
+        self.assertEqual(self.run_ok("cat", self.vol, "New.HC", "--at", "~0"), b"1;")
+        self.healthy()
+
+    def test_every_write_policy(self):
+        self.run_ok("policy", self.vol, "every-write")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "A/B/Hello.HC")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "C.HC")
+        self.assertEqual(len(self.run_ok("log", self.vol, "--all").splitlines()), 2)
+        # only the empty root made by mkfs is unreachable; every later state is in a snapshot
+        self.assertIn(" 1 unreachable", self.healthy())
+
+    def test_hashes_do_not_depend_on_addresses(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        other = os.path.join(self.dir.name, "o.gs")
+        self.run_ok("mkfs", other, "--size", "8M")
+        self.run_ok("put", other, os.path.join(self.src, "Sub", "Big.BIN"), "Junk.BIN")   # shift every address
+        self.run_ok("rm", other, "Junk.BIN")
+        self.run_ok("put", other, self.src, "/")
+        a, b = self.state(), gs.Volume(other)
+        b.f.close()
+        self.assertNotEqual(a.root[0], b.root[0])
+        self.assertEqual(a.root[2], b.root[2])
+
+    def test_torn_head_falls_back_to_previous(self):
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "A.HC")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "B.HC")
+        newest = self.state().slot
+        self.poke(newest * BLK + 100, b"\xff\xff\xff\xff")           # damage the newest head slot
+        names = self.run_ok("ls", self.vol).decode()
+        self.assertIn("A.HC", names)
+        self.assertNotIn("B.HC", names)
+        self.healthy()
+
+    def test_garbage_past_tail_is_ignored(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.poke(self.state().tail * BLK, os.urandom(4096))  # an interrupted write
+        self.healthy()
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "After.HC")
+        self.healthy()
+
+    def test_corruption_is_detected(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        v = gs.Volume(self.vol)
+        e = v.lookup(v.root, "Sub/Big.BIN")
+        v.f.close()
+        self.poke((e.addr + 1) * BLK + 10, b"\x00\x01\x02\x03")
+        self.assertNotEqual(self.run_gs("cat", self.vol, "Sub/Big.BIN").returncode, 0)
+        r = self.run_gs("check", self.vol)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b"do not match their hash", r.stdout)
+
+    def test_volume_full(self):
+        self.write("Huge.BIN", os.urandom(9 << 20))
+        r = self.run_gs("put", self.vol, os.path.join(self.src, "Huge.BIN"), "Huge.BIN")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Huge.BIN", self.run_ok("ls", self.vol).decode())
+        self.healthy()
+
+
+if __name__ == "__main__":
+    unittest.main()
