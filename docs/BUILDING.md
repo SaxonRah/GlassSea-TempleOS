@@ -53,6 +53,10 @@ the build, so two builds of the same source have different checksums.
 Run `python build.py` again. Step 2 always installs the current `GlassSea/`
 folder and kernel patch, so the disc always matches your checkout.
 
+The build VM runs the library it is given. If a change to `GlassSea/` stops
+it from starting up at all (`vm.py boot` fails in step 2), fix the change and
+run `python build.py --fresh`.
+
 If a step fails, the message names a screenshot of the VM in `build/`. The
 VMs are left as they were, so you can look: `python vm.py --vm build boot`
 ([TOOLS.md](TOOLS.md)).

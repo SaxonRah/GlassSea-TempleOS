@@ -361,7 +361,10 @@ Written only on the volume actually being booted.
 | 24     | 48   | `good_root` | Pointer to the root directory of the last boot that succeeded |
 | 72     | 48   | `try_root`  | Pointer to the root the boot in progress started from |
 | 120    | 8    | `last_ok`   | `CDate` of the last success                     |
-| 128    | 352  | reserved    |                                                 |
+| 128    | 8    | `once`      | 1: the next boot is to run `once_root`, once. 2: that request has been used |
+| 136    | 48   | `once_root` | Pointer to the root directory to run once       |
+| 184    | 64   | `once_name` | What it was asked for as, for messages          |
+| 248    | 232  | reserved    |                                                 |
 | 480    | 32   | `check`     | SHA-256 of bytes 0 to 479                       |
 
 The protocol:
@@ -421,6 +424,33 @@ The protocol:
 
 The verified hash of the good kernel is checked in step 2, when the driver
 reads it back, not in step 1.
+
+### Booting a snapshot once
+
+A snapshot can be run for one boot without becoming current. The request is
+`once` = 1 and `once_root` in the boot record, together with a boot block
+whose patched kernel address is that of the snapshot's `/Kernel.BIN.C`, not
+the current one.
+
+1. **Boot code.** Nothing special: it sets `state` to 1 and loads the kernel
+   its block points at, as on any boot.
+2. **Kernel, when it mounts its boot volume.** If `once` is 1, set it to 2
+   and write the record. Then, if the table's `state` is 1, use `once_root`
+   as the root directory for this boot and leave `pending` alone. If `state`
+   is 2 the boot code loaded the good kernel: the snapshot's kernel was tried
+   and never got here, so carry on with step 1 of the boot record's protocol.
+3. **Driver.** On a boot that is running `once_root`, serve that root and
+   refuse every write. When start-up has finished, point the boot code back
+   at the current kernel and set `state` to 0, and nothing else: the boot
+   record's `good_root` and the table's `good_blk` stay as they were.
+
+`once` is cleared before `once_root` is used, so the boot after is an
+ordinary one whatever happens. If the once-only boot does not finish, that
+next boot finds `state` not 0 and loads the good kernel; the driver sees
+`once` = 2 beside `state` = 2, knows no kernel install failed, sets `state`
+back to 0, and its usual step 2 points the boot code at the current kernel
+again. Installing a kernel and compaction, which both rewrite the boot
+block, drop a request that has not been used yet.
 
 ## 11. Choices made
 

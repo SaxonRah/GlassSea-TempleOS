@@ -5,6 +5,7 @@
 //
 //Both print into the window they are run in. Words in brackets are links:
 //[files] lists a snapshot's directory, [changes] says what changed in it,
+//[boot once] makes the next boot run it, read-only, without rolling back,
 //[lines] shows a file's changes line by line, [old], [new] and [open] open
 //a version of a file, [roll back] asks and then makes a snapshot current.
 //What a link opens is a window of its own; ESC closes it.
@@ -123,8 +124,9 @@ public I64 GsBrowse(U8 drv_let=0)
     if (i+1<n)
       "$$MA-X+PU,\"[changes]\",LM=\"GsBrowseChg(%d,\\\"%s\\\",\\\"%s\\\");View;\\n\"$$ ",
 	    drv_let,e[i+1].name,e[i].name;
-    "$$MA-X+PU,\"[roll back]\",LM=\"GsBrowseBack(%d,\\\"%s\\\");View;\\n\"$$\n",
-	  drv_let,e[i].name;
+    "$$MA-X+PU,\"[roll back]\",LM=\"GsBrowseBack(%d,\\\"%s\\\");View;\\n\"$$\n  "
+	  "$$MA-X+PU,\"[boot once]\",LM=\"GsBootOnce(\\\"%s\\\",%d);View;\\n\"$$\n",
+	  drv_let,e[i].name,e[i].name,drv_let;
     if (p.addr && (c=GsLoad(v,&p,GS_COMMIT))) {//Same order as the list
       if (*c->note)
 	"  %s\n",c->note;

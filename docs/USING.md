@@ -136,6 +136,27 @@ One entry per snapshot in which it was added (`A`), modified (`M`) or deleted
 `before rollback`), so a rollback can itself be undone. It changes the files
 on disk; code already loaded into memory stays loaded until you reboot.
 
+### Trying a snapshot without going back to it
+
+    GsBootOnce("before I break it");
+
+makes the next boot run that snapshot: its files and its kernel. Nothing is
+rolled back. During that boot the drive is read-only, a window says which
+snapshot this is, and your current files are untouched. Reboot, and you are
+back in the current system.
+
+That makes it a way to find out when something broke: boot older snapshots
+until the problem is gone, then `GsDiff` the last bad one against the first
+good one.
+
+- `GsBootOnce;` with no name cancels a boot you asked for.
+- If the snapshot does not manage to start, the boot after it is still the
+  current system.
+- From the rescue system, name the drive: `GsBootOnce("installed",'C');`
+- A snapshot whose own copy of GlassSea is older than this command cannot be
+  booted this way; `GsBootOnce` says so. Its files are still under `/.snap`.
+- `GsBrowse` has a `[boot once]` link on every snapshot.
+
 ### When snapshots are taken by themselves
 
     GsPolicySet(GsVol('C'),0);                       // only when you ask

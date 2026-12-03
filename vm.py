@@ -138,6 +138,27 @@ class Qmp:
         """Press the keys together, then let go. Down and up are sent as separate
         events: QEMU's send-key lets go on the guest's clock, which runs late when
         the guest is busy, and a Shift still down then changes the next key."""
+        def send(down, key):
+            self.cmd("input-send-event", events=[
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}])
+        for k in names:                       # one at a time, so Shift is down before the letter
+            send(True, k)                     # and still down when the letter comes up
+            if len(names) > 1:
+                time.sleep(0.03)
+        time.sleep(hold / 1000)
+        for k in names[::-1]:
+            send(False, k)
+            if len(names) > 1:
+                time.sleep(0.03)
+        time.sleep(0.02)
+
+    def hmp(self, line):
+        return self.cmd("human-monitor-command", **{"command-line": line})
+
+    def keys(self, names, hold=40):
+        """Press the keys together, then let go. Down and up are sent as separate
+        events: QEMU's send-key lets go on the guest's clock, which runs late when
+        the guest is busy, and a Shift still down then changes the next key."""
         def send(down, order):
             self.cmd("input-send-event", events=[
                 {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}} for k in order])
@@ -257,6 +278,20 @@ def press(q, key, what, tmp=None):
         if len(before) != len(after) or sum(x != y for x, y in zip(before, after)) > 0.002 * len(before):
             return
     die(f"no reaction to the key for: {what}")
+
+
+def idle(q, state):
+    """Call repeatedly: True once the screen has stopped changing, apart from the clock in the
+    top line and a blinking cursor. state is a list this function keeps its last frame in."""
+    tmp = os.path.join(RUN, "idle.ppm")
+    q.shot(tmp)
+    with open(tmp, "rb") as f:
+        frame = f.read()
+    body = frame[len(frame) - 640 * 3 * (480 - 8):]         # without the top text line
+    same = bool(state) and len(state[0]) == len(body) and \
+        sum(x != y for x, y in zip(state[0], body)) < 600
+    state[:] = [body, (state[1] + 1 if same else 0) if len(state) > 1 else 0]
+    return state[1] >= 3
 
 
 def wait_graphics(q, secs=120):

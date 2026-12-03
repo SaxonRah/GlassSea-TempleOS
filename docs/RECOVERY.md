@@ -71,6 +71,14 @@ Use it when GlassSea itself cannot boot at all, for example after both the
 current and the previous kernel were replaced by broken ones. On the host,
 `glasssea.py` can do the same to a disk image ([TOOLS.md](TOOLS.md)).
 
+## Looking for when it broke
+
+When a change lets start-up finish but something is wrong, there is nothing
+to fall back from. `GsBootOnce("name");` runs an older snapshot for one boot,
+read-only, without rolling anything back ([USING.md](USING.md)). Try older
+ones until the problem is gone; `GsDiff` between the last bad and the first
+good snapshot is then the list of suspects.
+
 ## What is not covered
 
 - **A change that lets start-up finish but breaks something else.** "Good"

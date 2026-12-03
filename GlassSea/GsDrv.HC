@@ -67,11 +67,15 @@ U8 *GsDrvPath(U8 *cur_dir,U8 *name)
   return MStrPrint("%s/%s",cur_dir,name);
 }
 
-Bool GsDrvReadOnly(U8 *path)
-{//Nothing under /.snap can be written: snapshots do not change.
-  if (!GsSnapPath(path))
+Bool GsDrvReadOnly(CGsVol *v,U8 *path)
+{//Nothing under /.snap can be written: snapshots do not change. Nor can
+//anything on a drive that is running a snapshot booted once.
+  if (GsSnapPath(path))
+    "GlassSea: snapshots are read-only\n";
+  else if (!v->writable)
+    "GlassSea: this drive is read-only: %s not written\n",path;
+  else
     return FALSE;
-  "GlassSea: snapshots are read-only\n";
   return TRUE;
 }
 
@@ -102,7 +106,7 @@ I64 GsDrvFileWrite(CDrv *dv,U8 *cur_dir,U8 *name,U8 *buf,I64 size,
   U8 *path=GsDrvPath(cur_dir,name);
   I64 res=0;
   Bool unlock=DrvLock(dv);
-  if (!GsDrvReadOnly(path) && GsBlobWrite(v,path,buf,size,attr,cdt))
+  if (!GsDrvReadOnly(v,path) && GsBlobWrite(v,path,buf,size,attr,cdt))
     res=v->root.addr;
   if (unlock)
     DrvUnlock(dv);
@@ -156,7 +160,7 @@ Bool GsDrvMkDir(CDrv *dv,U8 *cur_dir,U8 *name,I64 entry_cnt)
   U8 *path=GsDrvPath(cur_dir,name);
   Bool unlock=DrvLock(dv),res=FALSE;
   no_warn entry_cnt;
-  if (!GsDrvReadOnly(path))
+  if (!GsDrvReadOnly(GsDrvVol(dv),path))
     res=GsMkDir(GsDrvVol(dv),path);
   if (unlock)
     DrvUnlock(dv);
@@ -238,7 +242,7 @@ I64 GsDrvFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,
   U8 *path;
   I64 i,n,res=0;
   Bool unlock;
-  if (GsDrvReadOnly(cur_dir) || !GsFind(v,cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
+  if (GsDrvReadOnly(v,cur_dir) || !GsFind(v,cur_dir,&d) || !(d.attr&RS_ATTR_DIR))
     return 0;
   GsEntryPtr(&d,&p);
   if (!(e=GsTreeP(v,&p,&n)))
@@ -335,7 +339,9 @@ class CGsBootRec
   I64	pending,boots;
   CGsPtr good_root,try_root;
   CDate	last_ok;
-  U8	reserved[352],check[32];
+  I64	once;	//1: the next boot runs once_root, once. 2: the last boot to start did
+  CGsPtr once_root;
+  U8	once_name[64],reserved[232],check[32];
 };
 
 Bool GsBootRecRead(CGsVol *v,CGsBootRec *rec)
@@ -363,6 +369,112 @@ U0 GsFallback(CGsVol *v)
   Free(rec);
 }
 
+//**************** Booting a snapshot once ****************
+//GsBootOnce("name") makes the next boot run a snapshot: its files and its
+//kernel. The files as they are stay the current ones and nothing is
+//written to the drive during that boot. The boot after it is an ordinary
+//one again, whether or not the snapshot managed to start.
+
+Bool gs_once=FALSE;	//This boot is running a snapshot
+U8 gs_once_name[64];
+
+CGsPtr gs_once_head;	//The current files, which this boot is not running
+
+U0 GsOnceEnter(CGsVol *v)
+{//The kernel mounted the snapshot's root. Serve that, read-only.
+  CGsBootRec *rec=MAlloc(512);
+  if (GsBootRecRead(v,rec) && rec->once_root.addr) {
+    MemCpy(&gs_once_head,&v->root,sizeof(CGsPtr));
+    MemCpy(&v->root,&rec->once_root,sizeof(CGsPtr));
+    v->writable=FALSE;
+    MemCpy(gs_once_name,rec->once_name,64);
+    gs_once_name[63]=0;
+    gs_once=TRUE;
+  }
+  Free(rec);
+}
+
+U0 GsOnceDrop(CGsVol *v)
+{//Forget a boot of a snapshot that was asked for and has not happened.
+  CGsBootRec *rec=MAlloc(512);
+  if (GsBootRecRead(v,rec) && rec->once==1) {
+    rec->once=0;
+    Sha256(rec,480,rec->check);
+    GsBlkWrite(v,rec,3,1);
+    "GlassSea: the boot of a snapshot that was asked for is cancelled.\n";
+  }
+  Free(rec);
+}
+
+public U0 GsOnceMsg()
+{//What a boot of a snapshot shows.
+  "$$PURPLE$$GlassSea: this is the snapshot \"%s\".$$FG$$\n\n"
+	"TempleOS was started from it for this boot only, with the kernel\n"
+	"and the files it had.  The drive is read-only: nothing here can be\n"
+	"changed, and your current files are untouched.\n\n"
+	"Reboot to return to them.  To make this state the current one,\n"
+	"reboot and then:  GsRollback(GsVol('%C'),\"%s\");\n",
+	gs_once_name,blkdev.boot_drv_let,gs_once_name;
+}
+
+public Bool GsBootOnce(U8 *ref=NULL,U8 drv_let=0)
+{//Make the next boot from a GlassSea drive run a snapshot, once: its files
+//and its kernel, read-only. ref is anything GsResolve() takes. No ref
+//cancels a boot that was asked for. drv_let defaults to the drive TempleOS
+//booted from; from the rescue system, name the GlassSea drive.
+  CGsVol *v;
+  CGsBootRec *rec=CAlloc(512);
+  CGsKernTbl *t=CAlloc(512);
+  CGsPtr root;
+  CGsEntry e;
+  U8 *txt=NULL;
+  Bool res=FALSE;
+  if (!drv_let)
+    drv_let=blkdev.boot_drv_let;
+  if (!(v=GsVol(drv_let)) || !v->pdv || !GsBootable(v))
+    "GlassSea: %C is not a GlassSea drive that TempleOS boots from\n",drv_let;
+  else if (!v->writable)
+    "GlassSea: drive %C is read-only\n",drv_let;
+  else if (!GsBootRecRead(v,rec) || !GsKernTblRead(v,t))
+    "GlassSea: drive %C has not finished a boot yet\n",drv_let;
+  else if (!ref || !*ref) {
+    rec->once=0;
+    Sha256(rec,480,rec->check);
+    GsBlkWrite(v,rec,3,1);
+    GsBootCodeIns(v);	//Back to the current kernel
+    "The next boot from drive %C is an ordinary one.\n",drv_let;
+    res=TRUE;
+  } else if (GsSync(v) && GsResolve(v,ref,&root)) {
+    if (!(txt=GsTextAt(v,&root,"/GlassSea/GsDrv.HC")))
+      txt=GsTextAt(v,&root,"/GlassSea/GsDrv.HC.Z");
+    if (!GsFindFrom(v,&root,"/" KERNEL_BIN_C,&e) || e.attr&RS_ATTR_DIR)
+      "GlassSea: there is no /" KERNEL_BIN_C " in '%s'\n",ref;
+    else if (!txt || !StrFind("GsOnceEnter",txt))
+//The snapshot runs its own copy of this file, which has to know that it
+//is being booted once and must leave the drive alone.
+      "GlassSea: '%s' holds a GlassSea from before GsBootOnce() existed,\n"
+	    "and cannot be booted this way.  Its files can be read under\n"
+	    "%C:/.snap, and GsRollback() can make it current.\n",ref,drv_let;
+    else {
+      GsBootCodeAt(v,&e);	//The next boot loads the snapshot's kernel
+      rec->once=1;
+      MemCpy(&rec->once_root,&root,sizeof(CGsPtr));
+      MemSet(rec->once_name,0,64);
+      MemCpy(rec->once_name,ref,MinI64(StrLen(ref),63));
+      Sha256(rec,480,rec->check);
+      GsBlkWrite(v,rec,3,1);
+      "The next boot from drive %C runs the snapshot \"%s\", read-only.\n"
+	    "The boot after that is an ordinary one again.\n"
+	    "To cancel:  GsBootOnce(,'%C');\n",drv_let,ref,drv_let;
+      res=TRUE;
+    }
+  }
+  Free(txt);
+  Free(rec);
+  Free(t);
+  return res;
+}
+
 Bool GsAttachA(U8 drv_let)
 {//Start serving the GlassSea volume on a partition. Runs in Adam.
   CDrv *dv=Let2Drv(drv_let,FALSE);
@@ -373,6 +485,8 @@ Bool GsAttachA(U8 drv_let)
     GsFallback(v);
     gs_boot_fallback=1;	//Dealt with
   }
+  if (gs_boot_fallback==4 && dv->drv_let==blkdev.boot_drv_let)
+    GsOnceEnter(v);
   dv->spc=1;
   dv->root_clus=v->root.addr;
   dv->fs_type=FSt_GLASSSEA;
@@ -406,6 +520,8 @@ U0 GsAttachAll()
   }
 }
 
+Bool gs_once_said=FALSE;
+
 public U0 GsBootOk()
 {//Called when start-up has finished (by MakeHome.HC, after HomeSys.HC). If
 //TempleOS booted from GlassSea, record that this state boots, so a later
@@ -415,13 +531,40 @@ public U0 GsBootOk()
   CGsBootRec *rec;
   CGsKernTbl *t;
   CGsPtr failed;
+  CGsEntry e;
   U8 *txt,*buf;
   I64 size;
-  Bool had;
+  Bool had,once_failed;
   if (!dv || dv->fs_type!=FSt_GLASSSEA || !(v=GsDrvVol(dv)) || !v->pdv ||
 	gs_boot_fallback==3)	//Once per boot: loading this file again later
     return;			//says nothing about whether the system boots
   t=CAlloc(512);
+  if (gs_once) {
+//A snapshot booted once. It is not the system's new good state: point the
+//boot code back at the current kernel, and record only that this kernel
+//started, so the next boot does not take it for one that failed.
+    if (!gs_once_said && GsKernTblRead(v,t)) {
+      if (GsFindFrom(v,&gs_once_head,"/" KERNEL_BIN_C,&e) && !(e.attr&RS_ATTR_DIR))
+	GsBootCodeAt(v,&e);
+      t->state=0;
+      GsKernTblWrite(v,t);
+      User("GsOnceMsg;\n");
+      gs_once_said=TRUE;
+    }
+    Free(t);
+    return;
+  }
+  rec=CAlloc(512);
+  once_failed=GsKernTblRead(v,t) && t->state==2 && GsBootRecRead(v,rec) && rec->once==2;
+  Free(rec);
+  if (once_failed) {
+//The snapshot booted once never finished starting, and the boot code took
+//that for a failed kernel. Nothing is wrong with the current one.
+    t->state=0;
+    GsKernTblWrite(v,t);
+    User("\"GlassSea: the snapshot that was to boot once did not start.\\n\"\n"
+	  "\"This is the current system again; nothing was changed.\\n\";\n");
+  }
   if (GsKernTblRead(v,t) && t->state==2 && t->good_cnt) {
 //The boot code loaded the last good kernel because the one installed
 //since never finished a boot. Put the good one back as the kernel file.
@@ -484,6 +627,8 @@ public U0 GsBootOk()
     GsSnap(v,"booted");
   MemCpy(rec->magic,"GSBOOT",6);
   rec->pending=0;
+  if (rec->once==2)
+    rec->once=0;
   rec->boots++;
   rec->last_ok=Now;
   MemCpy(&rec->good_root,&v->root,sizeof(CGsPtr));
@@ -507,6 +652,7 @@ public Bool GsKernelIns(U8 drv_let)
   BootHDIns(drv_let);
   if (!GsBootCodeIns(v))
     return FALSE;
+  GsOnceDrop(v);	//The boot code no longer points at a snapshot's kernel
   t=CAlloc(512);
   GsKernTblRead(v,t);	//Keep the good kernel it names, if any
   t->state=0;
@@ -586,6 +732,10 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
 	//the old copies, which stay intact until the log comes round again.
       MemCpy(&rec->good_root,&x[0],sizeof(CGsPtr));
       MemCpy(&rec->try_root,&x[1],sizeof(CGsPtr));
+      if (rec->once==1) {//A boot of a snapshot was asked for; its kernel has moved
+	rec->once=0;
+	"GlassSea: the boot of a snapshot that was asked for is cancelled.\n";
+      }
       Sha256(rec,480,rec->check);
       GsBlkWrite(v,rec,3,1);
     }
