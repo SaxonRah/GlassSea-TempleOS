@@ -5,4 +5,5 @@
 #ifdef FSt_GLASSSEA
 #include "T:/GsBootHD"
 #include "T:/GsDrv"
+#include "T:/GsBrowse"
 #endif

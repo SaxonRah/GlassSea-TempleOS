@@ -11,6 +11,7 @@
   glasssea.py log  VOL [--all]           list snapshots, newest first
   glasssea.py rollback VOL REF           make REF's contents current again
   glasssea.py diff VOL REF_A [REF_B]     what changed from A to B (B defaults to head)
+  glasssea.py hist VOL PATH              the snapshots in which PATH was added, modified or deleted
   glasssea.py policy VOL [manual|every-write|on-boot]
                                          when snapshots are taken unasked; on-boot is
                                          acted on by TempleOS, on the volume it boots from
@@ -489,6 +490,33 @@ def cmd_log(v, a):
               f"{'(auto) ' if c['flags'] & C_AUTO else ''}{c['name']}")
 
 
+def find_or_none(v, root, path):
+    """The entry for path under root, or None; the root itself counts as not there."""
+    cur, parts = Entry(A_DIR | A_CONTIGUOUS, "", root[0], root[1], 0, 0, root[2]), split(path)
+    for part in parts:
+        hit = [e for e in v.tree(cur.ptr) if e.name == part] if cur.is_dir else []
+        if not hit:
+            return None
+        cur = hit[0]
+    return cur if parts else None
+
+
+def cmd_hist(v, a):
+    """One line per snapshot in which PATH differs from the snapshot before it, newest first;
+    'head' stands for the current files compared with the newest snapshot."""
+    states = [("head", None, find_or_none(v, v.root, a.path))]
+    states += [(c["name"], from_cdate(c["tm"], c["date"]), find_or_none(v, c["root"], a.path)) for c in v.commits()]
+    states.append((None, None, None))
+    lines = 0
+    for (name, when, cur), (_, _, old) in zip(states, states[1:]):
+        if (cur is None) != (old is None) or (cur and cur.hash != old.hash):
+            kind = "A" if old is None else "D" if cur is None else "M"
+            print(f"{kind} {when or 'now':<19} {name}")
+            lines += 1
+    if not lines:
+        die(f"{a.path} is not in the current files or in any snapshot")
+
+
 def cmd_rollback(v, a):
     target = v.resolve(a.ref)
     if target[2] == v.root[2]:
@@ -612,6 +640,7 @@ def main():
     cmd("rollback", "ref")
     cmd("diff", "ref_a", "?ref_b")
     cmd("policy", "?value")
+    cmd("hist", "path")
     cmd("check")
     cmd("compact").add_argument("--keep", type=int)
     cmd("info")
