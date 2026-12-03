@@ -290,9 +290,47 @@ table.
 Blobs are never moved or overwritten, so the kernel a boot block points at
 stays valid whatever is written afterwards, including newer kernels.
 
-Still to be defined: a small table in the head slot of recent (commit, kernel
-address, kernel size, status) rows, so that a boot which does not complete can
-fall back to the previous kernel and snapshot.
+### Boot record (block 3)
+
+A volume that TempleOS boots from keeps one more mutable block, so that a
+boot which does not finish can be noticed and undone. It is written only for
+the volume actually being booted.
+
+| Offset | Size | Field       | Meaning                                         |
+|-------:|-----:|-------------|-------------------------------------------------|
+| 0      | 8    | `magic`     | `"GSBOOT\0\0"`                                  |
+| 8      | 8    | `pending`   | 1 from the start of a boot until it reports success |
+| 16     | 8    | `boots`     | Count of successful boots                       |
+| 24     | 48   | `good_root` | Pointer to the root directory of the last boot that succeeded |
+| 72     | 48   | `try_root`  | Pointer to the root the boot in progress started from |
+| 120    | 8    | `last_ok`   | `CDate` of the last success                     |
+| 128    | 352  | reserved    |                                                 |
+| 480    | 32   | `check`     | SHA-256 of bytes 0 to 479                       |
+
+The protocol:
+
+1. **Kernel, when it mounts its boot volume.** If the record is valid,
+   `pending` is 1, and `good_root` differs from the head's `root`, the
+   previous boot failed after the files changed: use `good_root` as the root
+   directory for this boot and leave the record alone. Otherwise set
+   `pending` to 1, set `try_root` to the head's `root`, and write the record.
+2. **Driver, when it attaches the boot volume after a fall-back.** Append a
+   commit of the head's current root (the state that failed), then write a
+   head whose `root` is `good_root`. From here the volume is in an ordinary
+   state.
+3. **Driver, when start-up has finished.** Set `pending` to 0 and `good_root`
+   to the head's `root`, and write the record. If the policy has the "after
+   each successful boot" bit and the root differs from the previous
+   `good_root`, take a snapshot first.
+
+A missing or invalid record means "no information": boot normally, and write
+the first record at step 3. The record is not covered by any hash in the log
+and holds nothing that cannot be recomputed, so losing it loses only the
+ability to fall back once.
+
+The kernel that makes this decision is itself loaded from the address in the
+boot block, so the record cannot protect against a kernel that does not
+start. Doing that would need the same decision in the boot block's own code.
 
 ## 11. Decisions
 
@@ -318,8 +356,8 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-Stages 1 to 4 are done, and TempleOS boots from a GlassSea partition (stage 5
-without the fallback): a volume can live in a file on `C:` or fill a disk
+All five stages are done, with one limit on the last (the fall-back cannot
+protect against a kernel that does not start): a volume can live in a file on `C:` or fill a disk
 partition, and moving between the two is a block-for-block copy that leaves
 every hash unchanged. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel

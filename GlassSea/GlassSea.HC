@@ -100,6 +100,7 @@ Bool GsBlkWrite(CGsVol *v,U8 *buf,I64 blk,I64 cnt)
 }
 
 #define GS_POLICY_EVERY_WRITE	1
+#define GS_POLICY_ON_BOOT	2	//Snapshot after each successful boot
 #define GS_COMMIT_AUTO		1
 
 U0 GsEntryPtr(CGsEntry *e,CGsPtr *p)
@@ -977,6 +978,17 @@ public Bool GsRollback(CGsVol *v,U8 *ref)
     return FALSE;
   }
   MemCpy(&v->root,&target,sizeof(CGsPtr));
+  GsHeadWrite(v);
+  GsBatchSave(v);
+  return TRUE;
+}
+
+public Bool GsRootSet(CGsVol *v,CGsPtr *root)
+{//Make a root directory current, as GsRollback() does, given its pointer.
+  if (!v->writable || !GsSync(v))
+    return FALSE;
+  GsBatchSave(v);
+  MemCpy(&v->root,root,sizeof(CGsPtr));
   GsHeadWrite(v);
   GsBatchSave(v);
   return TRUE;

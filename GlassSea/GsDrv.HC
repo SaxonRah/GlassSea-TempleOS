@@ -300,12 +300,50 @@ public U8 GsMount(U8 *filename,U8 drv_let=0)
 
 #define GS_MBR_TYPE	0x47	//Partition type byte: "not FAT, not RedSea"
 
+class CGsBootRec
+{//Block 3 of a volume TempleOS boots from. Same layout as CGsKBootRec.
+  U8	magic[8];
+  I64	pending,boots;
+  CGsPtr good_root,try_root;
+  CDate	last_ok;
+  U8	reserved[352],check[32];
+};
+
+Bool GsBootRecRead(CGsVol *v,CGsBootRec *rec)
+{
+  U8 sum[32];
+  GsBlkRead(v,rec,3,1);
+  Sha256(rec,480,sum);
+  return !MemCmp(rec->magic,"GSBOOT",6) && !MemCmp(sum,rec->check,32);
+}
+
+Bool gs_fb_done=FALSE;	//This boot fell back to the last good state
+CGsPtr gs_fb_good,gs_fb_failed;
+
+U0 GsFallback(CGsVol *v)
+{//The kernel booted from the last good root because the previous boot never
+//finished. Make that permanent: keep the state that failed as a snapshot,
+//then make the good root current.
+  CGsBootRec *rec=MAlloc(512);
+  if (GsBootRecRead(v,rec) && MemCmp(rec->good_root.hash,v->root.hash,32)) {
+    MemCpy(&gs_fb_failed,&v->root,sizeof(CGsPtr));
+    MemCpy(&gs_fb_good,&rec->good_root,sizeof(CGsPtr));
+    if (GsSnap(v,"failed boot") && GsRootSet(v,&gs_fb_good))
+      gs_fb_done=TRUE;
+  }
+  Free(rec);
+}
+
 Bool GsAttachA(U8 drv_let)
 {//Start serving the GlassSea volume on a partition. Runs in Adam.
   CDrv *dv=Let2Drv(drv_let,FALSE);
   CGsVol *v;
   if (!dv || dv->bd->type!=BDT_ATA || !GsIsVolume(dv) || !(v=GsOpenDrv(dv)))
     return FALSE;
+  if (gs_boot_fallback==2 && dv->drv_let==blkdev.boot_drv_let) {
+    GsFallback(v);
+    gs_boot_fallback=1;	//Dealt with
+  }
   dv->spc=1;
   dv->root_clus=v->root.addr;
   dv->fs_type=FSt_GLASSSEA;
@@ -337,6 +375,50 @@ U0 GsAttachAll()
 	  !gs_drv_vols[i])
       GsAttachA(dv->drv_let);
   }
+}
+
+public U0 GsBootOk()
+{//Called when start-up has finished (the last line of GsLoad.HC). If
+//TempleOS booted from GlassSea, record that this state boots, so a later
+//boot that fails can come back to it. After a fall-back, say what happened.
+  CDrv *dv=Let2Drv(':',FALSE);
+  CGsVol *v;
+  CGsBootRec *rec;
+  U8 *txt;
+  Bool had;
+  if (!dv || dv->fs_type!=FSt_GLASSSEA || !(v=GsDrvVol(dv)) || !v->pdv)
+    return;
+  if (gs_fb_done) {
+    txt=MAlloc(0x10000);
+    StrPrint(txt,"GlassSea: the last boot from this drive did not finish.\n\n"
+	  "The system has been rolled back to the last state that booted.\n"
+	  "Nothing is lost: the state that failed is kept as the snapshot\n"
+	  "\"failed boot\".  To go back to it:  GsRollback(GsVol('%C'),\"failed boot\");\n\n"
+	  "What had changed since the last good boot\n"
+	  "(A=added, D=deleted, M=modified):\n\n",dv->drv_let);
+    gs_diff_out=txt;
+    GsDiffTree(v,&gs_fb_good,&gs_fb_failed,"");
+    gs_diff_out=NULL;
+    FileWrite("::/Tmp/GsFallback.TXT",txt,StrLen(txt));
+    Free(txt);
+    User("Type(\"::/Tmp/GsFallback.TXT\");\n");
+    gs_fb_done=FALSE;
+  }
+  rec=CAlloc(512);
+  had=GsBootRecRead(v,rec);
+  if (!had)
+    MemSet(rec,0,512);
+  if ((v->policy&GS_POLICY_ON_BOOT) &&
+	(!had || MemCmp(rec->good_root.hash,v->root.hash,32)))
+    GsSnap(v,"booted");
+  MemCpy(rec->magic,"GSBOOT",6);
+  rec->pending=0;
+  rec->boots++;
+  rec->last_ok=Now;
+  MemCpy(&rec->good_root,&v->root,sizeof(CGsPtr));
+  Sha256(rec,480,rec->check);
+  GsBlkWrite(v,rec,3,1);
+  Free(rec);
 }
 
 CDrv *GsPrtTake(U8 drv_let)

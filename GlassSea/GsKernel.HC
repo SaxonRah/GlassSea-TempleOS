@@ -45,6 +45,15 @@ class CGsKHead
   U8	reserved[352],check[32];
 };
 
+class CGsKBootRec
+{//Block 3 of a volume TempleOS boots from. See docs/FORMAT.md section 10.
+  U8	magic[8];
+  I64	pending,boots;
+  CGsKPtr good_root,try_root;
+  CDate	last_ok;
+  U8	reserved[352],check[32];
+};
+
 class CGsKBoot
 {
   U8	jump[3],signature,reserved[4],magic[8];
@@ -284,6 +293,36 @@ Bool GsKHeadOk(CGsKHead *h)
 	!MemCmp(sum,h->check,32);
 }
 
+I64 GsKBootRoot(CDrv *dv,CGsKHead *head)
+{//Called once, for the drive being booted from. Decide which root
+//directory this boot uses, and note on disk that a boot has started.
+//
+//If the previous boot started but never reported success, and the files
+//have changed since the last boot that did, use that last good root
+//instead of the newest one. GsDrv.HC makes the roll-back permanent, and
+//reports it, when it loads.
+  CGsKBootRec *rec=MAlloc(BLK_SIZE);
+  U8 sum[32];
+  I64 res=head->root.addr;
+  gs_boot_fallback=1;
+  BlkRead(dv,rec,dv->drv_offset+3,1);
+  GsKSha256(rec,480,sum);
+  if (!MemCmp(rec->magic,"GSBOOT",6) && !MemCmp(sum,rec->check,32)) {
+    if (rec->pending && rec->good_root.addr &&
+	  MemCmp(rec->good_root.hash,head->root.hash,32)) {
+      res=rec->good_root.addr;
+      gs_boot_fallback=2;
+    } else {
+      rec->pending=1;
+      MemCpy(&rec->try_root,&head->root,sizeof(CGsKPtr));
+      GsKSha256(rec,480,rec->check);
+      BlkWrite(dv,rec,dv->drv_offset+3,1);
+    }
+  }	//No record yet: GsDrv.HC writes the first one after a good boot.
+  Free(rec);
+  return res;
+}
+
 Bool GsKInit(CDrv *dv)
 {//Called for a partition of type MBR_PT_GLASSSEA while drives are mounted.
 //If it holds a volume, make the drive readable.
@@ -301,6 +340,8 @@ Bool GsKInit(CDrv *dv)
     if (best) {
       dv->spc=1;
       dv->root_clus=best->root.addr;
+      if (dv->drv_let==blkdev.boot_drv_let && !gs_boot_fallback)
+	dv->root_clus=GsKBootRoot(dv,best);
       dv->fs_type=FSt_GLASSSEA;
       if (!fp_gs_file_read) {
 	fp_gs_file_read=&GsKFileRead;
