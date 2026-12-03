@@ -91,7 +91,29 @@ U0 GsTestMain()
     gs_o+=StrLen(StrPrint(gs_o,"ERROR open\n"));
 }
 
+U0 GsTestCheck(U8 *name)
+{//GsCheck() on a volume the host made, healthy or damaged on purpose.
+  CGsVol *v;
+  I64 errs;
+  U8 *file=MStrPrint("T:/%s",name);
+  if (v=GsOpen(file)) {
+    Silent;
+    errs=GsCheck(v);
+    Silent(OFF);
+    gs_o+=StrLen(StrPrint(gs_o,"CHECK %s %d %d %d %d %d %d\n",name,errs,
+	  gs_ck_cnt[0],gs_ck_cnt[GS_BLOB],gs_ck_cnt[GS_TREE],gs_ck_cnt[GS_COMMIT],
+	  gs_ck_cnt[0]-gs_ck_seen));
+    GsClose(v);
+  } else
+    gs_o+=StrLen(StrPrint(gs_o,"CHECK %s cannot open\n",name));
+  Free(file);
+}
+
 GsTestMain;
+GsTestCheck("Gs.BIN");
+GsTestCheck("GsBad1.BIN");
+GsTestCheck("GsBad2.BIN");
+GsTestCheck("GsBad3.BIN");
 gs_o+=StrLen(StrPrint(gs_o,"EXE %d\n",gs_exe_probe));
 gs_o+=StrLen(StrPrint(gs_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsOut.TXT",gs_out,StrLen(gs_out));

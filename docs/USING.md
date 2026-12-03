@@ -169,6 +169,23 @@ which cannot fall back.
 The compiler and everything under `C:/Adam` are not part of the kernel
 binary; they are compiled at every boot, so editing them needs no build step.
 
+## Checking a volume
+
+    GsCheck(GsVol('C'));
+
+    Checking 43777 KB .....
+    769 objects (680 files, 86 directories, 3 snapshots), 24 unreachable
+    The volume is healthy.
+
+reads every object on the drive and verifies it against its hash, then
+follows every pointer from the current files and from every snapshot. It is
+the same check `python glasssea.py check` makes from the host, and it works
+on the drive TempleOS is running from; a fresh install takes some ten
+seconds. A problem is reported with the path
+or the block it was found at. "Unreachable" objects are not a problem: they
+are old versions that no snapshot refers to any more, and compaction drops
+them.
+
 ## Reclaiming space
 
 A GlassSea volume only grows until it is compacted. Compaction copies

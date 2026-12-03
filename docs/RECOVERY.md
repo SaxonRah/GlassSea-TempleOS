@@ -88,7 +88,8 @@ current and the previous kernel were replaced by broken ones. On the host,
 - **A kernel installed with plain `BootHDIns`.** That replaces GlassSea's boot
   code with TempleOS's. The next successful boot reinstalls it, but that one
   boot is unprotected.
-- **Disk failure.** Every object is hashed, so `glasssea.py check` finds
-  damage, but there is one copy of each object.
+- **Disk failure.** Every object is hashed, so `GsCheck(GsVol('C'));` (or
+  `glasssea.py check` from the host) finds damage, but there is one copy of
+  each object.
 - Until the driver has loaded during a boot, the boot drive is read-only and
   content hashes are not checked.

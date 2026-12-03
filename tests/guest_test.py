@@ -27,7 +27,7 @@ there. Skipped otherwise.
 On a system installed from the disc with the rescue layout, C is GlassSea and
 D is FAT32:   python tests/guest_test.py --scratch D --part C
 """
-import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, os, random, re, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -114,8 +114,14 @@ def part_read(args, run_id, work, vol, files):
     for path in ("/Hello.HC", "Sub/Note.TXT", "/Sub/Packed.TXT.Z", "/Empty.TXT"):
         data = files[path.lstrip("/")]
         want.append(f"TEXT {path} {len(data)} [{data.decode()}]")
-    want += ["EXE 42", "DONE"]
     v.f.close()
+    for name in ("Gs.BIN", "GsBad1.BIN", "GsBad2.BIN", "GsBad3.BIN"):   # GsCheck must agree with glasssea.py check
+        out = tool("glasssea.py", "check", os.path.join(os.path.dirname(vol), name), check=False).stdout.decode()
+        n = re.search(r"(\d+) objects \((\d+) files, (\d+) directories, (\d+) snapshots\), (-?\d+) unreachable", out)
+        want.append(f"CHECK {name} {out.count('ERROR:')} " + " ".join(n.groups()))
+        if (name == "Gs.BIN") != (out.count("ERROR:") == 0):
+            sys.exit(f"the test's own volume {name} is not as intended:\n{out}")
+    want += ["EXE 42", "DONE"]
     got, secs = run_guest("GsTest", "GsOut.TXT", run_id, work, args.timeout)
     if got == "\n".join(want) + "\n":
         print(f"read:  guest and host agree on {len(want)} lines ({secs:.0f}s)")
@@ -332,6 +338,19 @@ def main():
     if args.tree:
         tool("glasssea.py", "put", vol, args.tree, "Tree")
     tool("glasssea.py", "snap", vol, "second")
+
+    v = gs.Volume(vol)                                    # damaged copies, for GsCheck
+    big, note, sub = (v.lookup(v.root, p).addr for p in ("Sub/Deep/Big.BIN", "Sub/Note.TXT", "Sub"))
+    v.f.close()
+    for name, at, count in (("GsBad1.BIN", (big + 3) * 512 + 100, 3),     # a file's contents
+                            ("GsBad2.BIN", note * 512, 512),              # an object's header
+                            ("GsBad3.BIN", (sub + 1) * 512 + 64, 1)):     # a pointer in a directory
+        shutil.copy(vol, os.path.join(disc, name))
+        with open(os.path.join(disc, name), "r+b") as f:
+            f.seek(at)
+            old = f.read(count)
+            f.seek(at)
+            f.write(bytes(b ^ 0xA5 for b in old))
 
     tree = os.path.join(disc, "Tree")                     # copied onto the GlassSea drive by part 3
     os.makedirs(os.path.join(tree, "Sub", "Deep"))

@@ -224,12 +224,14 @@ def recovery():
     if "while (TRUE);adam_task=Fs;" in src or "GsKProbe" not in src:
         fail("GsRestore did not bring back the source file from the snapshot")
     healthy("after GsRestore")
+    guest("if (!GsCheck(GsVol('C'))) @DONE@", "GsCheck does not find the volume healthy after the recovery tests", 600)
     print("8. made the kernel hang at start-up and rebuilt it: the next boot hung, the one after")
     print('   loaded the previous kernel; the broken state is kept as snapshot "failed kernel".')
     print("   TempleOS showed this report:")
     for line in report.strip().splitlines():
         print("     " + line)
-    print('   GsRestore brought KMain.HC back from the snapshot taken before the change')
+    print('   GsRestore brought KMain.HC back from the snapshot taken before the change;')
+    print('   GsCheck inside TempleOS finds the volume healthy after all of the above')
 
 
 def main():
@@ -288,6 +290,9 @@ def main():
           "or the drive was not writable yet when the first terminal started (no registry file), "
           "or GsBrowse or GsHist found no history")
     path = healthy("after installing")
+    began = time.time()
+    guest("if (!GsCheck(GsVol('C'))) @DONE@", "GsCheck does not find the installed volume healthy", 600)
+    print(f"   GsCheck inside TempleOS agrees ({time.time() - began:.0f}s)")
     log = tool("glasssea.py", "log", path).stdout.decode(errors="replace")
     if "installed" not in log:
         fail('no "installed" snapshot')
