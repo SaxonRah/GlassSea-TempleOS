@@ -17,6 +17,10 @@ place where the kernel chooses between RedSea and FAT32 it adds a third case
 that calls through a function pointer (fp_gs_...). The pointers are filled in
 by GlassSea/GsDrv.HC after boot, so the driver itself stays ordinary HolyC
 that can be edited and reloaded without rebuilding the kernel again.
+
+One new file goes into the kernel: GlassSea/GsKernel.HC, installed as
+/Kernel/BlkDev/FileSysGlassSea.HC. It is a small read-only reader, there so
+the kernel can boot from a GlassSea partition before any driver is loaded.
 """
 import os, re, shutil, sys
 
@@ -70,7 +74,18 @@ def swap(text, old, new):
 
 def patch(name, t):
     if name == "KernelA.HH":
+        t = swap(t, "#define MBR_PT_REDSEA\t0x88", "#define MBR_PT_REDSEA\t0x88\n#define MBR_PT_GLASSSEA\t0x47")
         return swap(t, "#define FSt_TYPES_NUM\t6", "#define FSt_GLASSSEA\t6 //Through the fp_gs_ hooks\n#define FSt_TYPES_NUM\t7")
+    if name == "KExts.HC":
+        return swap(t, "extern U0 RedSeaInit(CDrv *dv);\n", "extern U0 RedSeaInit(CDrv *dv);\nextern Bool GsKInit(CDrv *dv);\n")
+    if name == "BlkDev/MakeBlkDev.HC":
+        return swap(t, '#include "FileSysFAT"\n', '#include "FileSysFAT"\n#include "FileSysGlassSea"\n')
+    if name == "BlkDev/DskAddDev.HC":
+        # A partition of our type: make it readable at once if it holds a volume.
+        return swap(t, "\t\tcase MBR_PT_NTFS:\n",
+                    "\t\tcase MBR_PT_GLASSSEA:\n\t\t  dv->dv_signature=DRV_SIGNATURE_VAL;\n\t\t  dv->prt_num=num;\n"
+                    "\t\t  res++;\n\t\t  dv->fs_type=FSt_UNKNOWN;\n\t\t  GsKInit(dv);\n\t\t  break;\n"
+                    "\t\tcase MBR_PT_NTFS:\n")
     if name == "KernelC.HH":
         return swap(t, "extern CDoc *(*fp_doc_put)(CTask *task=NULL);",
                     "extern CDoc *(*fp_doc_put)(CTask *task=NULL);\n" + EXTERNS.rstrip("\n"))
@@ -112,7 +127,8 @@ def patch(name, t):
     raise KeyError(name)
 
 
-FILES = ["KernelA.HH", "KernelC.HH", "KDefine.HC", "KGlbls.HC", "BlkDev/DskFile.HC", "BlkDev/DskFind.HC",
+FILES = ["KernelA.HH", "KernelC.HH", "KDefine.HC", "KGlbls.HC", "KExts.HC", "BlkDev/MakeBlkDev.HC",
+         "BlkDev/DskAddDev.HC", "BlkDev/DskFile.HC", "BlkDev/DskFind.HC",
          "BlkDev/DskDirB.HC", "BlkDev/DskStrB.HC", "BlkDev/DskCopy.HC", "BlkDev/DskDrv.HC", "BlkDev/DskClus.HC",
          "BlkDev/DskCFile.HC"]
 
@@ -171,6 +187,7 @@ DirMk("C:/GlassSea");
 Copy("T:/GlassSea/*","C:/GlassSea");
 GsKHome;
 @COPIES@
+Copy("T:/GlassSea/GsKernel.HC","C:/Kernel/BlkDev/FileSysGlassSea.HC.Z");
 GsKRebuild;
 FileWrite("C:/Home/GsKDone.TXT","@TAG@",StrLen("@TAG@"));
 "\\nGlassSea kernel patch installed.Reboot to use it.\\n";

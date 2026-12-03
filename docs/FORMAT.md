@@ -270,19 +270,29 @@ not depend on addresses, every hash survives the copy unchanged.
 **Recovery** (later): if both head slots are lost, scan the log for the commit
 or root tree with the highest `seq` and rebuild a head from it.
 
-## 10. Reserved for booting
+## 10. Booting
 
-TempleOS's boot loader does not understand file systems; the kernel's block
-address is patched into the loader when it is installed. GlassSea keeps that
-approach possible:
+TempleOS's boot loader does not understand file systems: the kernel's block
+address and length are patched into the boot code when the kernel is
+installed. GlassSea supports that as it stands:
 
 - a blob's payload is contiguous and block-aligned, so "load N blocks from
-  address A" can load a kernel;
-- the head slot has room for a small table of recent (commit, kernel address,
-  kernel size, status) rows, so a loader can try the newest kernel and fall
-  back to the previous one if the last boot did not complete.
+  address A" loads a kernel;
+- bytes 90 to 509 of the boot block, where TempleOS puts its boot code on a
+  FAT32 partition, are free in a GlassSea boot block too, as are the three
+  jump bytes at the start. Everything GlassSea stores there lies in bytes 3
+  to 55.
 
-The exact table is deliberately left undefined until the boot work starts.
+So TempleOS's own `BootHDIns` installs a kernel on a GlassSea partition
+unchanged. A partition holding a volume has type byte 0x47 in the partition
+table.
+
+Blobs are never moved or overwritten, so the kernel a boot block points at
+stays valid whatever is written afterwards, including newer kernels.
+
+Still to be defined: a small table in the head slot of recent (commit, kernel
+address, kernel size, status) rows, so that a boot which does not complete can
+fall back to the previous kernel and snapshot.
 
 ## 11. Decisions
 
@@ -308,7 +318,8 @@ None of these are baked in deeply; all four can be revisited.
 4. **A real partition.**
 5. **Boot from GlassSea,** with fallback to the last snapshot that booted.
 
-Stages 1 to 4 are done: a volume can live in a file on `C:` or fill a disk
+Stages 1 to 4 are done, and TempleOS boots from a GlassSea partition (stage 5
+without the fallback): a volume can live in a file on `C:` or fill a disk
 partition, and moving between the two is a block-for-block copy that leaves
 every hash unchanged. The drive
 letter comes from `kpatch.py`, which adds an `FSt_GLASSSEA` type to the kernel

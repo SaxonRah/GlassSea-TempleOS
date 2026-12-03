@@ -11,7 +11,9 @@ Status: the VM tooling works, the on-disk format is drafted in
 [docs/FORMAT.md](docs/FORMAT.md), and a host-side reference implementation
 exists. Inside TempleOS, a volume can be mounted as a drive letter (with a
 small kernel patch), living either in a file on `C:` or on its own disk
-partition, and read, written, snapshotted and rolled back. Next: booting from it.
+partition, and read, written, snapshotted and rolled back. TempleOS can boot
+from a GlassSea partition. Next: falling back to the last good snapshot when a
+boot fails.
 
 ## Running TempleOS in a VM
 
@@ -153,6 +155,39 @@ Inside TempleOS the same thing is `GsClone("C:/GlassSea/Main.BIN.C",'D');` or
 0x47, which the kernel does not recognise, so it leaves the drive alone at
 boot; the driver then finds the volume when it loads and attaches it under
 its usual letter.
+
+### Booting from GlassSea
+
+    python gs_boot.py
+
+installs TempleOS onto the GlassSea partition and boots from it. It copies
+the OS from `C:` onto `D:` as one batch, rebuilds the kernel there with `D:`
+as its boot drive, installs boot code with TempleOS's own `BootHDIns`, reboots
+choosing drive D, checks that TempleOS really is running from GlassSea, and
+runs the tests. A VM snapshot called `before-boot` is saved first.
+
+`C:` is not touched, so it stays a complete FAT32 TempleOS. The boot loader
+that TempleOS installed already offers both:
+
+    python vm.py boot --drive D     # GlassSea
+    python vm.py boot --drive C     # FAT32, as before
+
+How it works:
+
+- TempleOS compiles most of itself from source files on the boot drive, so the
+  kernel has to read GlassSea before any loadable code exists. The kernel
+  patch therefore adds one file to the kernel, `GlassSea/GsKernel.HC`: a small
+  read-only reader. When the full driver loads later in the boot it takes
+  over, and the drive becomes writable.
+- Until that moment the boot drive is read-only, and the built-in reader does
+  not check content hashes.
+- The boot block needs no special code. TempleOS's boot loader does not
+  understand file systems: the kernel's disk address is patched into it.
+  GlassSea keeps the same bytes of its first block free as FAT32 does, and a
+  file's data is one contiguous run of blocks, so `BootHDIns` works unchanged.
+
+Not done yet: falling back to the last snapshot that booted when a change
+breaks the boot. Until then, a broken GlassSea boot means choosing drive C.
 
 ### Testing
 
