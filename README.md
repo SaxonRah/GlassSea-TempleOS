@@ -78,4 +78,5 @@ source for it. The built disc is attached to releases.
 
 ## License
 
-Public domain, like TempleOS itself, which is the work of Terry A. Davis.
+Public domain, like TempleOS itself, which is the work of Terry A. Davis. See
+[LICENSE](LICENSE).
