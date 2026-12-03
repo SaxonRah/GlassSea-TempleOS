@@ -1,7 +1,9 @@
 # GlassSea on-disk format, version 1 (draft)
 
-Status: draft for review. Nothing here is implemented yet. Open questions are
-collected in section 11.
+Status: draft. `glasssea.py` in the repository root implements this document
+and `tests/` exercises it; where the two disagree, that is a bug in one of
+them. The HolyC driver does not exist yet. Decisions taken so far are recorded
+in section 11.
 
 ## 1. What GlassSea is
 
@@ -166,7 +168,8 @@ happens to be stored. With addresses left out, the same directory contents
 always produce the same hash, on any volume, before and after compaction. That
 is what lets a diff trust "same hash, same subtree".
 
-An empty directory is a tree with `size` 0.
+An empty directory is a tree with `size` 0. Formatting a volume writes one such tree at
+block 16 as the first root.
 
 ### Commit (type 3)
 
@@ -280,15 +283,17 @@ approach possible:
 
 The exact table is deliberately left undefined until the boot work starts.
 
-## 11. Open questions
+## 11. Decisions
 
 1. ~~Hash function.~~ Decided: SHA-256, full 32-byte hashes.
 2. ~~When snapshots happen.~~ Decided: configurable, see "Snapshot policy" in
    section 7.
-3. **Name length.** Kept at RedSea's 37 characters so `CDirEntry` works
+3. ~~Name length.~~ Decided: RedSea's 37 characters, so `CDirEntry` works
    unchanged. The reserved bytes in each entry leave room to extend it.
-4. **Default volume size** for the first stage, when GlassSea lives in a file
-   on `C:`. Suggested: 256 MB.
+4. ~~Default volume size.~~ Decided: 256 MB for the first stage, when GlassSea
+   lives in a file on `C:`.
+
+None of these are baked in deeply; all four can be revisited.
 
 ## 12. Build order
 
