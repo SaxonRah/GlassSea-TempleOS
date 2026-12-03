@@ -954,7 +954,8 @@ public Bool GsSnap(CGsVol *v,U8 *name)
 }
 
 public U0 GsPolicySet(CGsVol *v,I64 policy)
-{//0=snapshot on request, GS_POLICY_EVERY_WRITE=snapshot after every write.
+{//When snapshots are taken unasked: 0=never, GS_POLICY_EVERY_WRITE=after
+//every write, GS_POLICY_ON_BOOT=after each successful boot from this volume.
   if (v->writable && GsSync(v)) {
     v->policy=policy;
     GsHeadWrite(v);

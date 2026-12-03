@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """glasssea.py - reference implementation of the GlassSea file system (docs/FORMAT.md).
 
-  glasssea.py mkfs VOL [--size 256M] [--policy manual|every-write]
+  glasssea.py mkfs VOL [--size 256M] [--policy manual|every-write|on-boot]
   glasssea.py put  VOL SRC [DEST]        copy a host file or folder into the volume
   glasssea.py rm   VOL PATH
   glasssea.py ls   VOL [PATH] [-r] [--at REF]
@@ -11,7 +11,9 @@
   glasssea.py log  VOL [--all]           list snapshots, newest first
   glasssea.py rollback VOL REF           make REF's contents current again
   glasssea.py diff VOL REF_A [REF_B]     what changed from A to B (B defaults to head)
-  glasssea.py policy VOL [manual|every-write]
+  glasssea.py policy VOL [manual|every-write|on-boot]
+                                         when snapshots are taken unasked; on-boot is
+                                         acted on by TempleOS, on the volume it boots from
   glasssea.py compact VOL [--keep N]     reclaim space; --keep N forgets all but the newest N snapshots
   glasssea.py check VOL                  verify every object and every pointer
   glasssea.py info  VOL
@@ -325,8 +327,15 @@ def parse_size(s):
     return int(s[:-1]) * mult if mult else int(s)
 
 
+POLICIES = {"manual": 0, "every-write": P_EVERY_WRITE, "on-boot": P_ON_BOOT}
+
+
 def parse_policy(s):
-    return {"manual": 0, "every-write": P_EVERY_WRITE}[s]
+    return POLICIES[s]
+
+
+def policy_name(bits):
+    return "+".join(n for n, b in POLICIES.items() if b and bits & b) or "manual"
 
 
 # ---------------------------------------------------------------- commands
@@ -592,7 +601,7 @@ def main():
         if raw:
             s.add_argument("--raw", action="store_true")
         return s
-    s = cmd("mkfs"); s.add_argument("--size", default="256M"); s.add_argument("--policy", default="manual", choices=["manual", "every-write"])
+    s = cmd("mkfs"); s.add_argument("--size", default="256M"); s.add_argument("--policy", default="manual", choices=list(POLICIES))
     cmd("put", "src", "?dest")
     cmd("rm", "path")
     cmd("ls", "?path", at=True).add_argument("-r", action="store_true")
@@ -620,9 +629,9 @@ def main():
             diff(v, v.resolve(a.ref_a), v.resolve(a.ref_b))
         elif a.c == "policy":
             if a.value:
-                v.policy = (v.policy & ~P_EVERY_WRITE) | parse_policy(a.value)
+                v.policy = parse_policy(a.value)
                 v.write_head()
-            print("every-write" if v.policy & P_EVERY_WRITE else "manual")
+            print(policy_name(v.policy))
         elif a.c == "compact":
             before = v.live_blocks()
             compact(v, a.keep)
@@ -631,7 +640,7 @@ def main():
             sys.exit(1 if check(v) else 0)
         elif a.c == "info":
             print(f"{v.blocks * BLK >> 20} MB, {v.live_blocks() * BLK >> 10} KB in the log, head seq {v.seq}, "
-                  f"policy {'every-write' if v.policy & P_EVERY_WRITE else 'manual'}, root {v.root[2].hex()[:12]}")
+                  f"policy {policy_name(v.policy)}, root {v.root[2].hex()[:12]}")
         else:
             globals()["cmd_" + a.c](v, a)
     except Corrupt as e:

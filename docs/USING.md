@@ -126,7 +126,7 @@ every boot.
 A volume can also live in a file on any drive and be mounted as drive Q, R
 or S (the letters TempleOS reserves for writable file-backed drives):
 
-    CGsVol *v=GsFmt("D:/Home/Vol.BIN.C",0x20000);  GsClose(v);    // 64 MB
+    GsClose(GsFmt("D:/Home/Vol.BIN.C",0x20000));                  // 64 MB
     GsMount("D:/Home/Vol.BIN.C");
     GsUnmount('Q');
 

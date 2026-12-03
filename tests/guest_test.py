@@ -77,7 +77,7 @@ def run_guest(script, outfile, run_id, work, timeout):
 
 
 def pull(name, work):
-    """Copy a file out of the running guest's C:/Home."""
+    """Copy a file out of /Home on the running guest's scratch drive."""
     path = os.path.join(work, name)
     with open(path, "wb") as f:
         f.write(tool("redsea.py", "cat", "--raw", "vm", f"Home/{name}", "--drive", SCRATCH).stdout)
