@@ -421,6 +421,70 @@ public U0 GsBootOk()
   Free(rec);
 }
 
+Bool GsBootPatch(CGsVol *v)
+{//If this volume's first block holds TempleOS boot code, point it at the
+//kernel file where it is now. Needed after anything moves that file.
+  CGsEntry e;
+  U8 *blk,*code;
+  U16 *cnt;
+  I64 *lba;
+  Bool res=FALSE;
+  if (!v->pdv || !GsFind(v,"/" KERNEL_BIN_C,&e) || (e.attr&RS_ATTR_DIR))
+    return FALSE;
+  blk=MAlloc(512);
+  GsBlkRead(v,blk,0,1);
+  if (blk[0]==OC_JMP_REL8 && blk[1]==offset(CFAT32Boot.code)-2) {
+    code=blk+offset(CFAT32Boot.code);
+    cnt=code+(BHD_BLK_CNT-BHD_CODE);
+    lba=code+(BHD_DAP_BLK-BHD_CODE);
+    *cnt=(e.size+511)>>9;
+    *lba=v->base+e.addr+1;
+    GsBlkWrite(v,blk,0,1);
+    res=TRUE;
+  }
+  Free(blk);
+  return res;
+}
+
+public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
+{//Reclaim space on a mounted GlassSea drive. keep=N forgets all but the
+//newest N snapshots. On a volume TempleOS boots from, the states the boot
+//fall-back needs are kept too, and the boot code is pointed at the kernel's
+//new place.
+  CGsVol *v=GsVol(drv_let);
+  CGsBootRec *rec;
+  CGsPtr x[2];
+  I64 before;
+  Bool unlock,had=FALSE,res;
+  if (!v) {
+    "GlassSea: %C is not a mounted GlassSea drive\n",drv_let;
+    return FALSE;
+  }
+  unlock=DrvLock(v->dv);
+  before=GsLive(v);
+  rec=CAlloc(512);
+  MemSet(x,0,sizeof(CGsPtr)*2);
+  if (v->pdv && (had=GsBootRecRead(v,rec))) {
+    MemCpy(&x[0],&rec->good_root,sizeof(CGsPtr));
+    MemCpy(&x[1],&rec->try_root,sizeof(CGsPtr));
+  }
+  if (res=GsCompact(v,keep,x,2)) {
+    if (had) {//After the head: until this is written the record points at
+	//the old copies, which stay intact until the log comes round again.
+      MemCpy(&rec->good_root,&x[0],sizeof(CGsPtr));
+      MemCpy(&rec->try_root,&x[1],sizeof(CGsPtr));
+      Sha256(rec,480,rec->check);
+      GsBlkWrite(v,rec,3,1);
+    }
+    GsBootPatch(v);
+    "%C: %d KB in the log before, %d KB after\n",drv_let,before>>1,GsLive(v)>>1;
+  }
+  Free(rec);
+  if (unlock)
+    DrvUnlock(v->dv);
+  return res;
+}
+
 CDrv *GsPrtTake(U8 drv_let)
 {//Get a hard disk partition ready to become GlassSea: checks, marks its
 //partition table entry, and drops whatever file system state it had.

@@ -10,8 +10,10 @@ Needs TempleOS booted from the GlassSea partition (python vm.py boot --drive D).
   4. Reboot from D again. The kernel must fall back to the last good state,
      the driver must make that permanent, keep the broken state as a
      snapshot, and report what had changed.
+  5. Compact the boot volume, which moves every object including the kernel,
+     and reboot from D once more.
 """
-import os, struct, subprocess, sys, tempfile, time
+import os, random, struct, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -50,7 +52,8 @@ def state(work):
     good = rec[24 + 16:24 + 48]
     v = gs.Volume(path)
     v.f.close()
-    return pending, good, v.root[2], v.tail
+    state.live = v.live_blocks()
+    return pending, good, v.root[2], max(v.tail, v.wrap)
 
 
 def main():
@@ -105,6 +108,28 @@ def main():
     print("   the report shown in TempleOS says:")
     for line in report.strip().splitlines():
         print("     " + line)
+
+    before = state.live
+    tag = str(random.randrange(1 << 30))
+    tool("vm.py", "type", f"if (GsCompactDrv('D')) FileWrite(\"C:/Home/GsKDone.TXT\",\"{tag}\",{len(tag)});\\n")
+    for _ in range(100):
+        time.sleep(3)
+        r = tool("redsea.py", "cat", "vm", "Home/GsKDone.TXT", check=False)
+        if r.returncode == 0 and r.stdout.decode(errors="replace").strip() == tag:
+            break
+    else:
+        fail("compacting D: did not finish")
+    tool("vm.py", "boot", "--drive", "D")
+    pending, good3, head3, tail = state(work)
+    if pending or good3 != head3:
+        fail("after compacting, the system did not boot from D")
+    d = dump(work, tail)
+    out = tool("glasssea.py", "check", d, check=False)
+    if out.returncode:
+        fail("after compacting, the partition does not pass glasssea.py check:\n" + out.stdout.decode(errors="replace"))
+    if tool("glasssea.py", "cat", d, "HomeSys.HC.Z").stdout != stock:
+        fail("after compacting, HomeSys.HC is wrong")
+    print(f"5. compacted the boot volume ({before // 2} KB -> {state.live // 2} KB in the log) and booted from D again")
     print("PASS")
 
 

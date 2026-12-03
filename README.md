@@ -139,6 +139,21 @@ Things to know:
 - After editing the library, `Adam("#include \"C:/GlassSea/GsLoad\"");` loads
   the new code without a reboot. Mounted drives are handed over to it.
 
+### Reclaiming space
+
+A GlassSea volume only grows until it is compacted. Compaction copies
+everything still reachable to the free end of the log and then releases all
+the old copies with one write, so it is safe to interrupt.
+
+    GsCompactDrv('Q');        // keep every snapshot; drop what nothing refers to
+    GsCompactDrv('Q',5);      // also forget all but the newest 5 snapshots
+    GsCompactDrv('D');        // works on the drive TempleOS booted from, too
+
+On the host: `python glasssea.py compact gs.img [--keep N]`. How much comes
+back depends on history: every snapshot keeps its files alive, so a volume
+with the snapshot-on-every-write policy shrinks only when old snapshots are
+forgotten.
+
 ### GlassSea on a real partition
 
     python gs_partition.py

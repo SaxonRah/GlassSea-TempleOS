@@ -102,7 +102,9 @@ does *not* hold the current head.
 | 24     | 48   | `root`   | Pointer to the current root directory             |
 | 72     | 48   | `commit` | Pointer to the newest snapshot (null if none)     |
 | 120    | 8    | `policy` | Snapshot policy bits (section 7)                  |
-| 128    | 352  | reserved | Boot fallback table lives here later (section 10) |
+| 128    | 8    | `start`  | First block of the log (0 means 16; section 9)    |
+| 136    | 8    | `wrap`   | Where the log goes round the end, or 0 (section 9) |
+| 144    | 336  | reserved |                                                   |
 | 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
 
 **Mounting:** read both slots, discard any whose `check` is wrong, and use the
@@ -257,18 +259,58 @@ write.
 
 Nothing is ever freed in place. Each file write costs the blob plus one new
 tree per directory level, so a volume fills faster than its visible contents
-suggest. Version 1 reports "volume full" when `tail` reaches `blocks`.
+suggest. Space comes back through compaction.
 
-**Checking** walks the log from block 16 by headers, verifies every header and
-payload hash, then walks from the head and from every commit to confirm that
-each pointer lands on an object with the right hash.
+### The log is a ring
 
-**Compaction** (later) creates a fresh volume and copies into it only the
-objects reachable from the head and the commits being kept. Because hashes do
-not depend on addresses, every hash survives the copy unchanged.
+The log occupies the blocks from the head's `start` up to `tail`. When an
+object does not fit before the end of the volume, the log continues at block
+16: the head's `wrap` then holds the block where the far part ends, and the
+log is `start`..`wrap` followed by 16..`tail`. An object is never split
+across the end. `wrap` is 0 when the log does not go round, and it can go
+round at most once: free space is exactly the blocks not in the log, and an
+append that would run into `start` fails with "volume full".
 
-**Recovery** (later): if both head slots are lost, scan the log for the commit
-or root tree with the highest `seq` and rebuild a head from it.
+A volume written before this section existed has `start` 0, which means 16.
+
+### Compaction
+
+Compaction copies every object that can still be reached to the free end of
+the log, children before parents so each copy can carry its children's new
+addresses, and then writes one head: the new root and commit pointers, the
+new `tail`, and `start` moved up to the first copy. That single write lets go
+of every old object at once. Until it happens nothing has changed, so an
+interrupted compaction costs nothing.
+
+Reachable means: from the head's `root`; from every commit on the chain
+starting at the head's `commit`; and, on a boot volume, from the roots in the
+boot record.
+
+No hash changes, because hashes never covered addresses. A copied tree is the
+same bytes with different `addr` fields; a copied commit likewise.
+
+**Forgetting history.** Compaction may keep only the newest N commits. The
+oldest one kept is copied with its `parent` address set to 0 but the parent's
+hash left in place. Its own hash is therefore unchanged, and so is every newer
+commit's. A parent pointer with address 0 and a non-zero hash means "there was
+more history; it has been dropped".
+
+Compaction needs free space for one copy of everything kept.
+
+After compacting a boot volume, the boot record is rewritten with the new
+addresses of its roots and the boot code is pointed at the kernel file's new
+place. Both happen after the head write; until then they refer to the old
+copies, which stay intact until the log has gone all the way round.
+
+### Checking
+
+Checking walks the log from `start` to `tail` by headers (going round at
+`wrap`), verifies every header and payload hash, then walks from the head and
+from every commit to confirm that each pointer lands on an object with the
+right hash.
+
+**Recovery** (not implemented): if both head slots are lost, scan for the
+commit or root tree with the highest `seq` and rebuild a head from it.
 
 ## 10. Booting
 
