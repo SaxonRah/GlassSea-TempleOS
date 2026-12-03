@@ -41,3 +41,6 @@ Free(gs_load_dir);
 #ifdef FSt_GLASSSEA
 GsBootOk;	//Start-up got this far: this state boots
 #endif
+
+I64 gs_loaded;	//Its existence tells the installer the library is all there
+gs_loaded=1;
