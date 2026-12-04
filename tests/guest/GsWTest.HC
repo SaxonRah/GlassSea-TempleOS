@@ -14,6 +14,28 @@ U0 GwReport(U8 *label,CGsVol *v)
   gw_o+=StrLen(StrPrint(gw_o,"%s %d %d %s\n",label,v->seq,v->tail,Sha256Hex(v->root.hash,hex)));
 }
 
+U0 GwBackup(CGsVol *v)
+{//GsBackup(): onto an empty volume, again, onto a volume that is something
+//else, and from the copy onto another empty volume (the restore).
+  CGsVol *k,*k2,*f;
+  I64 seq,a=0,b=0,c=1,d=0;
+  if (k=GsFmt(GS_SCRATCH "/GsK.BIN.C",8192)) {
+    a=GsBackup(v,k);
+    seq=k->seq;
+    b=GsBackup(v,k) && k->seq==seq;	//Nothing new: nothing written
+    if (f=GsOpen(GS_SCRATCH "/GsF.BIN.C",TRUE)) {
+      c=GsBackup(v,f);
+      GsClose(f);
+    }
+    if (k2=GsFmt(GS_SCRATCH "/GsK2.BIN.C",8192)) {
+      d=GsBackup(k,k2);
+      GsClose(k2);
+    }
+    GsClose(k);
+  }
+  gw_o+=StrLen(StrPrint(gw_o,"BACKUP %d %d %d %d\n",a,b,c,d));
+}
+
 U0 GwTestMain()
 {
   CGsVol *v;
@@ -139,6 +161,7 @@ U0 GwTestMain()
     GsFileWrite(v,"/Guest.TXT","from guest",10);
     GsSnap(v,"guest");
     GwReport("H",v);
+    GwBackup(v);
     GsClose(v);
   } else
     gw_o+=StrLen(StrPrint(gw_o,"ERROR open host volume\n"));

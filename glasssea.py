@@ -17,6 +17,8 @@
                                          acted on by TempleOS, on the volume it boots from
   glasssea.py compact VOL [--keep N]     reclaim space; --keep N forgets all but the newest N snapshots
   glasssea.py check VOL                  verify every object and every pointer
+  glasssea.py backup VOL DEST            make volume DEST hold all VOL has: files and snapshots;
+                                         run again, it copies only what is new
   glasssea.py recover VOL [--list] [--root HASH] [--force]
                                          rebuild the head from the log when every copy of it is lost
   glasssea.py info  VOL
@@ -360,6 +362,63 @@ def compact(v, keep=None):
         v.wrap = 0                                          # the copies do not go round the end, so nothing does now
     v.rec_need = True
     v.write_head()
+
+
+def backup(src, dst):
+    """Make dst hold everything src has: the current files and every snapshot,
+    under the same hashes. What dst already has is not copied again. The state
+    backed up is always a snapshot, so one is taken first if the files have
+    changed since the last. dst must be empty or an earlier backup of src; it
+    keeps snapshots src has since forgotten."""
+    newest = next(src.commits(), None)
+    if not newest or newest["root"][2] != src.root[2]:
+        src.snapshot("backup", auto=True)
+    chain = list(src.commits())                             # newest first
+    have = {c["ptr"][2]: c["ptr"] for c in dst.commits()}
+    todo, link = [], None
+    for c in chain:                                         # the newest snapshot both have
+        if c["ptr"][2] in have:
+            link = have[c["ptr"][2]]
+            break
+        todo.append(c)
+    else:                                                   # or the one src's history now ends after
+        link = have.get(chain[-1]["parent"][2])
+    if link is None and (dst.commit[0] or dst.root[1]):
+        die("the destination is not empty and is not a backup of this volume")
+    if link is not None and link[2] != dst.commit[2]:
+        die("the destination has snapshots this volume does not: it is not a backup of it as it is now")
+    if not todo:
+        print("already up to date")
+        return 0
+    before = dst.live_blocks()
+
+    def copy(ptr, ref):
+        """The directory at ptr in src -> its pointer in dst. ref: a directory
+        in dst; whatever is the same in it is used where it is."""
+        if ref and ref[2] == ptr[2]:
+            return ref
+        old = {e.name: e for e in dst.tree(ref)} if ref else {}
+        ents = src.tree(ptr)
+        for e in ents:
+            o = old.get(e.name)
+            if o and (o.is_dir, o.size, o.hash) == (e.is_dir, e.size, e.hash):
+                e.addr = o.addr
+            elif e.is_dir:
+                e.addr = copy(e.ptr, o.ptr if o and o.is_dir else None)[0]
+            else:
+                e.addr = dst.append(BLOB, src.load(e.ptr, BLOB), e.hash)[0]
+        return dst.append(TREE, tree_bytes(ents), ptr[2])
+
+    ref = dst.root if dst.root[1] else None
+    prev = link or (0,) + tuple(chain[-1]["parent"][1:])    # no link: history starts where src's does
+    for c in reversed(todo):                                # oldest first
+        ref = copy(c["root"], ref)
+        args = (ref, prev, c["tm"], c["date"], c["flags"], c["name"], c["note"])
+        prev = dst.append(COMMIT, commit_bytes(*args), c["ptr"][2])
+    dst.root, dst.commit = ref, prev
+    dst.write_head()
+    print(f"{len(todo)} snapshot(s) copied, {(dst.live_blocks() - before) * BLK >> 10} KB")
+    return len(todo)
 
 
 def split(path):
@@ -899,6 +958,7 @@ def main():
     cmd("policy", "?value")
     cmd("hist", "path")
     cmd("check")
+    cmd("backup", "dest")
     s = cmd("recover"); s.add_argument("--list", action="store_true"); s.add_argument("--root", metavar="HASH")
     s.add_argument("--force", action="store_true")
     cmd("compact").add_argument("--keep", type=int)
@@ -914,8 +974,16 @@ def main():
             return recover(v, a.vol, a.root, a.list)
         finally:
             v.f.close()
-    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact"))
+    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact", "backup"))
     try:
+        if a.c == "backup":
+            if os.path.exists(a.dest) and os.path.samefile(a.vol, a.dest):
+                die("a volume cannot be its own backup")
+            dst = Volume(a.dest, write=True)
+            try:
+                return backup(v, dst)
+            finally:
+                dst.f.close()
         if a.c == "ls":
             a.path = a.path or "/"
             cmd_ls(v, a)

@@ -56,6 +56,8 @@ in a file, with no VM involved.
     python glasssea.py rollback gs.img "stock 5.03"
     python glasssea.py check gs.img                   # verify every hash
 
+    python glasssea.py backup gs.img copy.img         # copy.img: files and snapshots of gs.img
+
 Also `ls`, `cat`, `get`, `rm`, `log`, `hist`, `policy`, `compact`, `info`. `info`
 shows the snapshot setting among other things. `ls`, `cat`
 and `get` take `--at REF` to read from a snapshot. To look at

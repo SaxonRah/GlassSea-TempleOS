@@ -2116,6 +2116,209 @@ public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
   GsUnlock(v,lock_);
 }
 
+//**************** A second copy ****************
+//GsBackup(src,dst) makes volume dst hold everything src has: the current
+//files and every snapshot. An object is named by the hash of its contents,
+//so what dst already has is known without reading it, and a second backup
+//copies only what has changed since the first. Snapshots keep their hashes
+//on the way, so the history in dst is the history in src, and a backup of
+//the backup onto a newly formatted drive is the restore.
+
+Bool GsBkTree(CGsVol *s,CGsVol *d,CGsPtr *sp,CGsPtr *ref,CGsPtr *out)
+{//Copy the directory at sp in s into d; out is where it is in d. ref is a
+//directory in d, or NULL: whatever is the same in it is used where it is.
+//Both are sorted by name, so they are walked side by side.
+  CGsEntry *e,*re=NULL;
+  CGsPtr p,rp,np,*sub;
+  U8 *buf;
+  I64 i,j=0,n=sp->size/sizeof(CGsEntry),rn=0;
+  Bool ok=TRUE,same;
+  if (ref && !MemCmp(ref->hash,sp->hash,32)) {
+    MemCpy(out,ref,sizeof(CGsPtr));
+    return TRUE;
+  }
+  if (!(e=GsLoad(s,sp,GS_TREE)))
+    return FALSE;
+  if (ref)
+    if (re=GsLoad(d,ref,GS_TREE))
+      rn=ref->size/sizeof(CGsEntry);
+  for (i=0;i<n && ok;i++) {
+    while (j<rn && StrCmp(re[j].name,e[i].name)<0)
+      j++;
+    GsEntryPtr(&e[i],&p);
+    same=FALSE;
+    sub=NULL;
+    if (j<rn)
+      if (!StrCmp(re[j].name,e[i].name) &&
+	    !((re[j].attr^e[i].attr)&RS_ATTR_DIR)) {
+	GsEntryPtr(&re[j],&rp);
+	if (rp.size==p.size && !MemCmp(rp.hash,p.hash,32)) {
+	  e[i].addr=rp.addr;	//d has it already
+	  same=TRUE;
+	} else if (e[i].attr&RS_ATTR_DIR)
+	  sub=&rp;
+      }
+    if (!same) {
+      if (e[i].attr&RS_ATTR_DIR)
+	ok=GsBkTree(s,d,&p,sub,&np);
+      else if (buf=GsLoad(s,&p,GS_BLOB)) {
+	ok=GsAppend(d,GS_BLOB,buf,p.size,p.hash,&np);
+	Free(buf);
+      } else
+	ok=FALSE;
+      e[i].addr=np.addr;
+    }
+  }
+  if (ok)
+    ok=GsAppend(d,GS_TREE,e,sp->size,sp->hash,out);
+  Free(e);
+  Free(re);
+  return ok;
+}
+
+I64 GsBkChain(CGsVol *v,CGsPtr **_ps,CGsCommit ***_cs)
+{//A volume's snapshots, newest first: how many, where they are and what
+//they hold.
+  CGsCommit *c,**cs;
+  CGsPtr p,*ps;
+  I64 i,n=0;
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  while (p.addr && (c=GsLoad(v,&p,GS_COMMIT))) {
+    n++;
+    MemCpy(&p,&c->parent,sizeof(CGsPtr));
+    Free(c);
+  }
+  cs=CAlloc((n+1)*sizeof(U8 *));
+  ps=CAlloc((n+1)*sizeof(CGsPtr));
+  MemCpy(&p,&v->commit,sizeof(CGsPtr));
+  for (i=0;i<n;i++) {
+    MemCpy(&ps[i],&p,sizeof(CGsPtr));
+    cs[i]=GsLoad(v,&p,GS_COMMIT);
+    MemCpy(&p,&cs[i]->parent,sizeof(CGsPtr));
+  }
+  *_ps=ps;
+  *_cs=cs;
+  return n;
+}
+
+Bool GsBackupU(CGsVol *s,CGsVol *d)
+{//Make d hold everything s has. d must be empty, or an earlier backup of
+//s; it keeps the snapshots s has forgotten since. What is backed up is
+//always a snapshot: if the files of s have changed since its newest one,
+//a snapshot called "backup" is taken first. If the copy does not fit, d
+//is left as it was.
+  CGsCommit **cs,**dcs;
+  CGsPtr *ps,*dps,ref,prev,nr,np;
+  I64 i,j,n,m,todo,link=-1,old_tail=d->tail,old_wrap=d->wrap,live;
+  Bool ok=TRUE,saved=FALSE,has_ref;
+  if (s==d || !d->writable) {
+    "GlassSea: the copy has to be another volume, and writable\n";
+    return FALSE;
+  }
+  if (!GsSync(s) || !GsSync(d))
+    return FALSE;
+  n=GsBkChain(s,&ps,&cs);
+  if (n)
+    saved=!MemCmp(cs[0]->root.hash,s->root.hash,32);
+  if (!saved) {
+    for (i=0;i<n;i++)
+      Free(cs[i]);
+    Free(cs);
+    Free(ps);
+    if (!s->writable) {
+      "GlassSea: the files have changed since the newest snapshot, and the\n"
+	    "volume is read-only, so one cannot be taken to back up\n";
+      return FALSE;
+    }
+    GsBatchSave(s);
+    if (!GsCommitAppend(s,"backup",TRUE)) {
+      GsBatchUndo(s);
+      return FALSE;
+    }
+    GsHeadWrite(s);
+    GsBatchSave(s);
+    n=GsBkChain(s,&ps,&cs);
+  }
+  m=GsBkChain(d,&dps,&dcs);
+  todo=n;
+  for (i=0;i<n && link<0;i++)	//The newest snapshot both have
+    for (j=0;j<m && link<0;j++)
+      if (!MemCmp(ps[i].hash,dps[j].hash,32)) {
+	link=j;
+	todo=i;
+      }
+  for (j=0;j<m && link<0;j++)	//Or the one the history of s now ends after
+    if (!MemCmp(cs[n-1]->parent.hash,dps[j].hash,32))
+      link=j;
+  if (link<0 && (d->commit.addr || d->root.size)) {
+    "GlassSea: the destination is not empty and is not a backup of this\n"
+	  "volume.  Nothing was copied.\n";
+    ok=FALSE;
+  } else if (link>0) {
+    "GlassSea: the destination has snapshots this volume does not: it is\n"
+	  "not a backup of it as it is now.  Nothing was copied.\n";
+    ok=FALSE;
+  } else if (!todo)
+    "GlassSea: the copy is already up to date\n";
+  else {
+    live=GsLive(d);
+    MemCpy(&ref,&d->root,sizeof(CGsPtr));
+    has_ref=d->root.size!=0;
+    if (!link)
+      MemCpy(&prev,&dps[0],sizeof(CGsPtr));
+    else {//History starts where that of s does
+      MemCpy(&prev,&cs[n-1]->parent,sizeof(CGsPtr));
+      prev.addr=0;
+    }
+    for (i=todo-1;i>=0 && ok;i--) {//Oldest first
+      if (has_ref)
+	ok=GsBkTree(s,d,&cs[i]->root,&ref,&nr);
+      else
+	ok=GsBkTree(s,d,&cs[i]->root,NULL,&nr);
+      if (ok) {
+	cs[i]->root.addr=nr.addr;
+	cs[i]->parent.addr=prev.addr;
+	ok=GsAppend(d,GS_COMMIT,cs[i],512,ps[i].hash,&np);
+	MemCpy(&prev,&np,sizeof(CGsPtr));
+	MemCpy(&ref,&nr,sizeof(CGsPtr));
+	has_ref=TRUE;
+      }
+    }
+    if (ok) {
+      MemCpy(&d->root,&ref,sizeof(CGsPtr));
+      MemCpy(&d->commit,&prev,sizeof(CGsPtr));
+      GsHeadWrite(d);
+      GsBatchSave(d);
+      "GlassSea: %d snapshot(s) copied, %d KB\n",todo,(GsLive(d)-live)>>1;
+    } else {
+      if (d->tail!=old_tail)
+	d->seq++;	//As in GsBatchUndo()
+      d->tail=old_tail;
+      d->wrap=old_wrap;
+      "GlassSea: the backup failed.  The copy is as it was before.\n";
+    }
+  }
+  for (i=0;i<n;i++)
+    Free(cs[i]);
+  for (i=0;i<m;i++)
+    Free(dcs[i]);
+  Free(cs);
+  Free(ps);
+  Free(dcs);
+  Free(dps);
+  return ok;
+}
+
+public Bool GsBackup(CGsVol *src,CGsVol *dst)
+{//See GsBackupU(). This takes both drives' locks, if they are mounted.
+//  GsBackup(GsVol('C'),GsVol('E'));
+  Bool lock_=GsLock(src),lock2_=GsLock(dst);
+  Bool res_=GsBackupU(src,dst);
+  GsUnlock(dst,lock2_);
+  GsUnlock(src,lock_);
+  return res_;
+}
+
 //**************** Line by line ****************
 
 U8 *GsTextAt(CGsVol *v,CGsPtr *root,U8 *path)

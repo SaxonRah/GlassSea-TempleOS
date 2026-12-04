@@ -245,6 +245,20 @@ def part_write(args, run_id, work):
     expect("Guest.TXT", cat(h, "Guest.TXT"), b"from guest")
     expect("Hello.HC still there", cat(h, "Hello.HC"), b"I64 gs_exe_probe=6*7;\n")
     expect("no guest file in the earlier snapshot", cat(h, "Guest.TXT", "second"), None)
+    expect("GsBackup: onto an empty volume; again, writing nothing; refused onto a volume that is something else; "
+           "from the copy onto another empty volume", fact.get("BACKUP"), "1 1 0 1")
+    v = gs.Volume(h)
+    v.f.close()
+    for name, what in (("GsK.BIN.C", "the backup"), ("GsK2.BIN.C", "the backup's backup")):
+        k = pull(name, work)
+        healthy(what, k)
+        kv = gs.Volume(k)
+        expect(f"{what} has the same files and the same snapshots, by hash", (kv.root[1:], kv.commit[1:]),
+               (v.root[1:], v.commit[1:]))
+        expect(f"{what}: snapshots", [c["name"] for c in kv.commits()], ["guest", "second", "first"])
+        kv.f.close()
+    r = tool("glasssea.py", "backup", h, k, check=False)                # the host tool agrees there is nothing to add
+    expect("glasssea.py backup onto the guest's copy", "already up to date" in text(r), True)
     if len(FAILS) == before:
         print(f"write: five guest-written volumes pass check and match expectations ({secs:.0f}s)")
 

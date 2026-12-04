@@ -263,6 +263,40 @@ or S (the letters TempleOS reserves for writable file-backed drives):
 The file must be contiguous, which on a FAT32 drive means a name ending in
 `.C`.
 
+## A second copy
+
+Everything on a GlassSea drive is there once. For a copy on another disk,
+make that disk's partition GlassSea (`GsFmtDrv('E');`) and run:
+
+    GsBackup(GsVol('C'),GsVol('E'));
+
+E then holds what C holds: the current files and every snapshot, under the
+same names and hashes, readable like any GlassSea drive (`E:/.snap`,
+`GsLog`, `GsDiff`). Run it again whenever you like. Files are known by the
+hash of their contents, so only what has changed since the last time is
+copied, and a run with nothing new writes nothing.
+
+- What is backed up is always a snapshot. If files have changed since the
+  newest one, a snapshot called `backup` is taken on C first.
+- The copy keeps snapshots that C has since forgotten (`GsCompactDrv` with
+  a number to keep). To make room on the copy, compact it too.
+- The copy has to be empty or an earlier backup of the same drive. A drive
+  that holds anything else is refused, not written over. So is a copy that
+  has been given snapshots of its own, so do not write to it by hand.
+- If the copy runs out of room part-way, it is left as it was.
+- The copy can be a volume file instead of a partition:
+  `GsBackup(GsVol('C'),GsOpen("D:/Home/Copy.BIN.C",TRUE));`.
+
+**Getting it back.** A backup in the other direction is the restore. Onto a
+new or erased disk: install from the disc, or boot the rescue system; then
+
+    GsFmtDrv('C');
+    GsBackup(GsVol('E'),GsVol('C'));
+    GsKernelIns('C');                      // builds a kernel and makes C bootable
+
+and C has the files and the history E had. One file is simpler: copy it
+from `E:/` or `E:/.snap/NAME/`.
+
 ## Things to know
 
 - A file cannot be written where a directory is, or a directory made where a
