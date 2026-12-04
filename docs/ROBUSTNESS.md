@@ -1,0 +1,128 @@
+# What goes wrong with file systems, and what GlassSea does about it
+
+File systems fail in a small number of well-known ways. This page goes
+through them: what the failure is, where it is known from, what GlassSea
+does, and which test holds it to that. The last section is what GlassSea
+does not protect against.
+
+## A crash in the middle of a write
+
+**The failure.** The machine resets or loses power while the file system is
+part-way through changing its own structures. FAT is left with lost or
+cross-linked clusters and needs a repair tool; so was ext2. Journaling file
+systems fixed their own structures but, for years, could still leave a
+file that had just been saved empty or full of old data, because the
+directory was updated before the contents were on the disk.
+
+**GlassSea.** Nothing is overwritten except the two head blocks, which take
+turns and carry a checksum. A change is: append the new contents, append the
+new directories, then write one head. Until that last write the old state is
+complete and current; after it the new one is. There is no moment in
+between, and so nothing to repair: there is no fsck.
+
+**Tested by.**
+- `tests/torture_test.py`: TempleOS writes, deletes, snapshots, rolls back
+  and compacts without pause, and is stopped at random moments. What is on
+  the disk at each stop must pass `glasssea.py check`. The build does this
+  40 times on a volume that is nearly always full.
+- `tests/disc_test.py`, step 12: an installed system is reset four times
+  while writing to and compacting the drive it runs from. It must boot each
+  time, with the volume whole.
+
+## A full disk that cannot be emptied
+
+**The failure.** A file system that never overwrites needs free space to
+delete, because deleting writes new directories. Fill it completely and it
+is stuck: full, and unable to make room. Copy-on-write file systems are
+known for this.
+
+**GlassSea** had exactly this problem until it was tested for. Now:
+- ordinary writes stop while an eighth of the volume is still free;
+- deleting may use half of that, compaction all of it;
+- compaction no longer needs room for a copy of everything. When space is
+  short it cleans the log in parts ([FORMAT.md](FORMAT.md), section 9).
+
+**Tested by.** The stress part of `tests/guest_test.py` fills a 3 MB volume
+eight times over; each time writes must be refused, deleting and compacting
+must succeed, and `GsCheck` must be clean. The torture test's volume spends
+most of its time full.
+
+## Silent corruption
+
+**The failure.** A disk returns data that is not what was written, and the
+file system passes it on. FAT, ext4 and NTFS do not checksum file contents.
+
+**GlassSea.** Every object, file contents included, is stored with its
+SHA-256, and the pointer to it carries the same hash. The library checks
+every object it reads; a file that does not match its hash is not returned.
+`GsCheck(GsVol('C'));` verifies the whole drive, and `glasssea.py check`
+does the same from outside.
+
+**Tested by.** `GsCheck` against three volumes damaged in different ways
+(`tests/guest_test.py`, read part), where it must find what `glasssea.py
+check` finds.
+
+## An update that leaves the system unable to start
+
+**The failure.** Not a file system failure, but the one TempleOS is most
+exposed to, since it compiles itself from source at every boot.
+
+**GlassSea.** A boot that does not finish is noticed, and the next one
+starts from the last state that did; the same for a kernel that does not
+start ([RECOVERY.md](RECOVERY.md)).
+
+**Tested by.** `tests/disc_test.py`, steps 5 to 11.
+
+## Losing a file to a mistake
+
+**The failure.** Overwriting or deleting the wrong file. On most file
+systems it is gone.
+
+**GlassSea.** Snapshots cost almost nothing and every one is a directory
+under `/.snap`. Deleting removes a name, never contents.
+
+**One real gap found and closed:** writing a file under the name of a
+directory used to replace the directory and everything in it. It is now
+refused.
+
+**Tested by.** The drive and stress parts of `tests/guest_test.py`.
+
+## Two programs at once
+
+**The failure.** Two tasks change the file system at the same moment and
+its in-memory structures are left inconsistent.
+
+**GlassSea** had this bug: taking a snapshot while another task was writing
+could free the same memory twice and stop TempleOS. Every public function
+now takes the drive's lock ([INTERNALS.md](INTERNALS.md)).
+
+**Tested by.** The stress part: four tasks write 40 files each while a
+fifth takes snapshots and lists the directory. All 160 files must be right.
+
+## Limits reached without warning
+
+Names of 37 and 38 characters, files of 0, 1, 511, 512, 513 bytes and
+across a 64 KB boundary, 1500 files in one directory, a directory 17 levels
+down, a 6 MB file, 300 snapshots of one file, a recovery report about more
+changes than its buffer holds: all in the stress part.
+
+## What GlassSea does not protect against
+
+- **A disk that dies.** There is one copy of everything. Hashes tell you a
+  file is damaged; they cannot bring it back. Keep a copy elsewhere.
+- **Both head blocks unreadable.** They sit next to each other at the start
+  of the volume. The log would still hold everything, and a tool could find
+  the newest state by scanning it ([FORMAT.md](FORMAT.md), section 9), but
+  that tool does not exist yet.
+- **A disk that lies about what it has written.** The promise about crashes
+  rests on writes reaching the disk in the order they were made.
+- **Corruption on the way into memory at boot.** Until the library has
+  loaded, the kernel's small reader serves the boot drive and does not check
+  content hashes. It does check that the directory it is told to boot from
+  is the one the boot record describes.
+- **A file bigger than the free space,** which compaction cannot move
+  ([USING.md](USING.md), "When the drive is full").
+- **Wear.** Rewriting a directory for every file written in it is a lot of
+  writing. On a volume with thousands of files per directory, use batches.
+- **Faulty memory, and bugs.** The tests are the answer to the second, and
+  they have found real ones every time they were made harder.

@@ -170,5 +170,6 @@ gd_o+=StrLen(StrPrint(gd_o,"NOPATCH\n"));
 
 gd_o+=StrLen(StrPrint(gd_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsDOut.TXT",gd_out,StrLen(gd_out));
+GsTFlush;	//The host reads the disk, not TempleOS's cache
 Free(gd_out);
 "GlassSea guest drive test finished.\n";

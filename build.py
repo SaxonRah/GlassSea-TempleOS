@@ -17,6 +17,9 @@ file. Nothing has to be typed into TempleOS at any point.
      and reboots onto it.
   3. Disc. The build VM writes the disc itself, the way TempleOS's own
      DoDistro does: compile a CD kernel, gather the tree, write a RedSea ISO.
+     Then it is stopped at random moments in the middle of writing to a
+     GlassSea volume, and what is on the disk is checked each time
+     (tests/torture_test.py).
   4. Test (tests/disc_test.py). A second VM with a blank disk (vms/test/)
      installs from the new disc, and the installed system is tested,
      including breaking its start-up files and its kernel and checking that
@@ -126,7 +129,8 @@ def main():
     tool("vm.py", "type", "DskChg('T');#include \"T:/GsKInst\";\\n")
     wait_marker(tag, "rebuilding the kernel", 900, "Home/GsKDone.TXT")
     tool("vm.py", "boot", *head)
-    r = tool("tests/guest_test.py", "--timeout", "180", check=False, quiet=True)
+    r = tool("tests/guest_test.py", "--timeout", "180", *([] if args.quick else ["--stress"]),
+             check=False, quiet=True)
     out = r.stdout.decode(errors="replace")
     print("".join("   " + l + "\n" for l in out.splitlines()), end="")
     if r.returncode or "drive: a mounted volume works" not in out:
@@ -138,8 +142,15 @@ def main():
           "writing the disc", 1200)
     with open(DISC, "wb") as f:
         f.write(tool("redsea.py", "cat", "--raw", "vm", "Tmp/GlassSea.ISO.C", quiet=True).stdout)
-    tool("vm.py", "stop")
     print(f"   {DISC}: {os.path.getsize(DISC) / 1e6:.1f} MB")
+    if not args.no_test and not args.quick:
+        print("   stopping TempleOS at 40 random moments while it writes, and checking the disk each time")
+        r = tool("tests/torture_test.py", "--vm", "build", "--stops", "40", "--mb", "4", check=False, quiet=True)
+        print("".join("   " + l + "\n" for l in r.stdout.decode(errors="replace").splitlines()), end="")
+        if r.returncode:
+            sys.exit("build: a volume was not valid at a moment TempleOS was stopped:\n"
+                     + r.stderr.decode(errors="replace"))
+    tool("vm.py", "stop")
     if args.no_test:
         return
 

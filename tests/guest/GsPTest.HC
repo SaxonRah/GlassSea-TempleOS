@@ -59,5 +59,6 @@ gp_o+=StrLen(StrPrint(gp_o,"NOPART\n"));
 
 gp_o+=StrLen(StrPrint(gp_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsPOut.TXT",gp_out,StrLen(gp_out));
+GsTFlush;	//The host reads the disk, not TempleOS's cache
 Free(gp_out);
 "GlassSea guest partition test finished.\n";

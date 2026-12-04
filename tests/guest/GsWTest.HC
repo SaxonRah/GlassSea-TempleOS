@@ -149,5 +149,6 @@ U0 GwTestMain()
 GwTestMain;
 gw_o+=StrLen(StrPrint(gw_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsWOut.TXT",gw_out,StrLen(gw_out));
+GsTFlush;	//The host reads the disk, not TempleOS's cache
 Free(gw_out);
 "GlassSea guest write test finished.\n";

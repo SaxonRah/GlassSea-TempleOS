@@ -305,7 +305,22 @@ hash left in place. Its own hash is therefore unchanged, and so is every newer
 commit's. A parent pointer with address 0 and a non-zero hash means "there was
 more history; it has been dropped".
 
-Compaction needs free space for one copy of everything kept.
+**In parts.** Copying everything needs free space for one copy of
+everything kept. A volume fuller than that is cleaned a stretch at a time,
+oldest first. One pass takes a stretch at the start of the log, copies the
+reachable objects in it to the free end, writes anew every tree and commit
+that points (directly or through others) at something that moved, leaves
+every other object where it is, and writes one head with `start` moved past
+the stretch. Objects that were not reachable are simply left behind. Each
+pass is as safe as a whole compaction, and a volume between passes is an
+ordinary volume. A pass needs free space for the objects it moves, so the
+only thing that cannot be moved is an object larger than the free space.
+
+**Keeping space free.** Because deleting appends directories and compaction
+needs room to move things, an implementation should refuse ordinary writes
+before a volume is completely full. `GlassSea.HC` keeps an eighth of the
+volume free for deleting and compacting. This is behaviour, not format: a
+volume filled to the last block by other means is still valid.
 
 After compacting a boot volume, the boot record is rewritten with the new
 addresses of its roots and the boot code is pointed at the kernel file's new

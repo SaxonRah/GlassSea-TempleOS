@@ -584,8 +584,13 @@ public U0 GsBootOk()
 	CatPrint(txt,"\nWhat had changed since the last good boot\n"
 	      "(A=added, D=deleted, M=modified):\n\n");
 	gs_diff_out=txt;
+	gs_diff_room=0xE000;	//txt is 0x10000 long
+	gs_diff_cut=0;
 	GsDiffTree(v,&rec->good_root,&failed,"");
 	gs_diff_out=NULL;
+	gs_diff_room=-1;
+	if (gs_diff_cut)
+	  CatPrint(txt,"... and %d more; GsDiff() lists them all\n",gs_diff_cut);
 	CatPrint(txt,"\nGsLog(GsVol('%C')); lists the snapshots.  To get one file back\n"
 	      "as it was in one of them:\n"
 	      "  GsRestore(GsVol('%C'),\"/Kernel/KMain.HC.Z\",\"name\");\n",
@@ -611,8 +616,13 @@ public U0 GsBootOk()
 	  "What had changed since the last good boot\n"
 	  "(A=added, D=deleted, M=modified):\n\n",dv->drv_let);
     gs_diff_out=txt;
+    gs_diff_room=0xE000;	//txt is 0x10000 long
+    gs_diff_cut=0;
     GsDiffTree(v,&gs_fb_good,&gs_fb_failed,"");
     gs_diff_out=NULL;
+    gs_diff_room=-1;
+    if (gs_diff_cut)
+      CatPrint(txt,"... and %d more; GsDiff() lists them all\n",gs_diff_cut);
     FileWrite("::/Tmp/GsFallback.TXT",txt,StrLen(txt));
     Free(txt);
     User("Type(\"::/Tmp/GsFallback.TXT\");\n");
@@ -709,7 +719,7 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
   CGsBootRec *rec;
   CGsKernTbl *t;
   CGsPtr x[2],kern;
-  I64 before;
+  I64 before,left;
   Bool unlock,had=FALSE,had_kern=FALSE,res;
   if (!v) {
     "GlassSea: %C is not a mounted GlassSea drive\n",drv_let;
@@ -727,27 +737,30 @@ public Bool GsCompactDrv(U8 drv_let,I64 keep=-1)
     MemCpy(&x[0],&rec->good_root,sizeof(CGsPtr));
     MemCpy(&x[1],&rec->try_root,sizeof(CGsPtr));
   }
-  if (res=GsCompact(v,keep,x,2,&kern,1)) {
-    if (had) {//After the head: until this is written the record points at
-	//the old copies, which stay intact until the log comes round again.
-      MemCpy(&rec->good_root,&x[0],sizeof(CGsPtr));
-      MemCpy(&rec->try_root,&x[1],sizeof(CGsPtr));
-      if (rec->once==1) {//A boot of a snapshot was asked for; its kernel has moved
-	rec->once=0;
-	"GlassSea: the boot of a snapshot that was asked for is cancelled.\n";
+  left=0;
+  do {//In as many parts as the free space makes necessary
+    if (res=GsCompact(v,keep,x,2,&kern,1,&left)) {
+      if (had) {//After the head: until this is written the record points at
+	//the old copies, which stay intact until something is appended.
+	MemCpy(&rec->good_root,&x[0],sizeof(CGsPtr));
+	MemCpy(&rec->try_root,&x[1],sizeof(CGsPtr));
+	if (rec->once==1) {//A boot of a snapshot was asked for; its kernel has moved
+	  rec->once=0;
+	  "GlassSea: the boot of a snapshot that was asked for is cancelled.\n";
+	}
+	Sha256(rec,480,rec->check);
+	GsBlkWrite(v,rec,3,1);
       }
-      Sha256(rec,480,rec->check);
-      GsBlkWrite(v,rec,3,1);
+      if (had_kern) {
+	t->good_blk=v->base+kern.addr+1;
+	GsKernTblWrite(v,t);
+      }
+      if (v->pdv && GsBootable(v))
+	GsBootCodeIns(v);	//The kernel file may have moved
+      GsMbrFix(v);		//and so may the boot menu's
     }
-    if (had_kern) {
-      t->good_blk=v->base+kern.addr+1;
-      GsKernTblWrite(v,t);
-    }
-    if (v->pdv && GsBootable(v))
-      GsBootCodeIns(v);	//The kernel file has moved
-    GsMbrFix(v);
-    "%C: %d KB in the log before, %d KB after\n",drv_let,before>>1,GsLive(v)>>1;
-  }
+  } while (res && left>0);
+  "%C: %d KB in the log before, %d KB after\n",drv_let,before>>1,GsLive(v)>>1;
   Free(rec);
   Free(t);
   if (unlock)

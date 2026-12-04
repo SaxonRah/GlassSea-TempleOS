@@ -44,13 +44,17 @@ public I64 GsBrowseChg(U8 drv_let,U8 *ref_a,U8 *ref_b="head")
 //Returns how many files and directories differ.
   CGsVol *v=GsVol(drv_let);
   CGsPtr a,b;
+  Bool unlock;
   if (!v) {
     "GlassSea: %C is not a GlassSea drive\n",drv_let;
     return 0;
   }
+  unlock=GsLock(v);
   GsSync(v);
-  if (!GsResolve(v,ref_a,&a) || !GsResolve(v,ref_b,&b))
+  if (!GsResolve(v,ref_a,&a) || !GsResolve(v,ref_b,&b)) {
+    GsUnlock(v,unlock);
     return 0;
+  }
   "$$PURPLE$$Drive %C: from %s to %s$$FG$$\n"
 	"A=added, D=deleted, M=modified\n\n",drv_let,ref_a,ref_b;
   gs_br_let=drv_let;
@@ -60,6 +64,7 @@ public I64 GsBrowseChg(U8 drv_let,U8 *ref_a,U8 *ref_b="head")
   gs_diff_fp=&GsBrowseLine;
   GsDiffTree(v,&a,&b,"");
   gs_diff_fp=NULL;
+  GsUnlock(v,unlock);
   if (!gs_br_cnt)
     "Nothing changed.\n";
   return gs_br_cnt;
@@ -102,9 +107,11 @@ public I64 GsBrowse(U8 drv_let=0)
   CGsCommit *c;
   CGsPtr p;
   I64 i,n=0;
+  Bool unlock;
   if (!(drv_let=GsBrowseLet(drv_let)))
     return 0;
   v=GsVol(drv_let);
+  unlock=GsLock(v);
   GsSync(v);
   e=GsSnapList(v,&n);
   MemCpy(&p,&v->commit,sizeof(CGsPtr));
@@ -136,6 +143,7 @@ public I64 GsBrowse(U8 drv_let=0)
       p.addr=0;
   }
   Free(e);
+  GsUnlock(v,unlock);
   return n;
 }
 
@@ -171,7 +179,7 @@ U0 GsHistLine(CGsVol *v,U8 *kind,U8 *path,CGsEntry *dirs,I64 n,I64 j,
   '\n';
 }
 
-public I64 GsHist(CGsVol *v,U8 *path)
+I64 GsHistU(CGsVol *v,U8 *path)
 {//The history of one file or directory: the snapshots in which it was
 //added (A), modified (M) or deleted (D), newest first, and whether it has
 //changed since the newest. Returns the number of lines.
@@ -214,4 +222,12 @@ public I64 GsHist(CGsVol *v,U8 *path)
     "GlassSea: %s is not in the current files or in any snapshot\n",path;
   Free(dirs);
   return res;
+}
+
+public I64 GsHist(CGsVol *v,U8 *path)
+{//See GsHistU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  I64 res_=GsHistU(v,path);
+  GsUnlock(v,lock_);
+  return res_;
 }
