@@ -68,7 +68,8 @@ a GlassSea partition of a VM, copy it out first:
 
 Any volume TempleOS writes must pass `check`; the tests hold it to that.
 
-If a volume will not mount because no copy of its head can be read:
+If a volume will not mount because no copy of its head can be read
+(`GsRecoverDrv` does the same from inside TempleOS):
 
     python glasssea.py recover gs.img                 # rebuild the head from the log
     python glasssea.py recover gs.img --list          # or look at the root directories found,

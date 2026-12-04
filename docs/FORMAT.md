@@ -359,7 +359,8 @@ right hash.
 ### Recovery
 
 If no copy of the head can be read, the log still holds everything, and
-`glasssea.py recover` rebuilds a head from it. It reads every block from 16
+`GsRecoverDrv` in TempleOS (`GsRecover` for a volume file) or `glasssea.py
+recover` on the host rebuilds a head from it. It reads every block from 16
 to the end and keeps each object whose header and contents match their
 hashes (and whose `volume` is this volume's: see below).
 
@@ -411,7 +412,8 @@ When all of them were written, recovery gives the state that write was
 making. When its root was not, its directories have no root above them, and
 recovery passes over a newest directory that shares no name with the root
 before it. `recover --list` shows every root directory found, newest first,
-and `recover --root HASH` uses the one named.
+and `recover --root HASH` uses the one named (in TempleOS, the `list` and
+`root` arguments of `GsRecoverDrv`).
 
 **Other volumes' objects.** When the boot block says `stamped`, only objects
 whose `volume` is the boot block's `unique_id` are used. A volume formatted

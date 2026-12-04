@@ -10,6 +10,7 @@ The on-disk format is in [FORMAT.md](FORMAT.md). This page is about the code.
 | `GlassSea/GlassSea.HC` | The file system as a library over a volume: objects, trees, snapshots, diff, rollback, compaction. Works on a file or a partition. |
 | `GlassSea/GsDrv.HC` | The driver: makes a volume a drive letter, the start-up fall-back, `GsKernel`, `GsCompactDrv`, `GsFmtDrv` |
 | `GlassSea/GsBrowse.HC` | `GsBrowse` and `GsHist`: history as pages of links |
+| `GlassSea/GsRecover.HC` | `GsRecover` and `GsRecoverDrv`: rebuild a lost head from the log |
 | `GlassSea/GsKernel.HC` | A small read-only reader that is compiled into the kernel |
 | `GlassSea/GsBootHD.HC` | The boot block code, with the kernel fall-back |
 | `GlassSea/GsLoad.HC` | Loads all of the above at start-up |
