@@ -32,6 +32,7 @@ import argparse, hashlib, os, random, re, shutil, subprocess, sys, tempfile, tim
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import glasssea as gs
+import vm
 
 FAILS = []
 SCRATCH = "C"        # a FAT32 drive with a /Home directory, for result files and test volumes
@@ -59,18 +60,21 @@ def run_guest(script, outfile, run_id, work, timeout):
     """Type an #include into the guest and wait for its result file."""
     cmd = f"DskChg('T');#include \"T:/{script}\";\\n"
     tool("vm.py", "type", cmd)
-    got, start, retries = "", time.time(), 2
+    got, start, retries, seen = "", time.time(), 2, []
     while time.time() < start + timeout:
         time.sleep(3)
         r = tool("redsea.py", "cat", "vm", f"Home/{outfile}", "--drive", SCRATCH, check=False)
         got = r.stdout.decode("latin-1")
-        if r.returncode == 0 and got.rstrip().endswith("DONE"):
-            if got.startswith(f"RUN {run_id}\n"):
-                return got, time.time() - start
-            if retries and time.time() > start + 20:      # finished, but from an earlier disc: the
-                retries -= 1                              # guest had not seen the new one yet
-                tool("vm.py", "type", cmd)
-                start = time.time()
+        if r.returncode == 0 and got.rstrip().endswith("DONE") and got.startswith(f"RUN {run_id}\n"):
+            return got, time.time() - start
+        q = vm.Qmp()                                      # one connection at a time: vm.py needs it too
+        quiet = vm.idle(q, seen)
+        del q
+        if quiet and retries:                             # nothing is running and there is no result:
+            retries -= 1                                  # the guest had not seen the new disc yet,
+            seen = []                                     # or a key went astray
+            tool("vm.py", "type", cmd)
+            start = time.time()
     shot = os.path.join(work, "timeout.png")
     tool("vm.py", "shot", shot, check=False)
     sys.exit(f"no result from the guest after {timeout}s; screenshot: {shot}\nlast output:\n{got}")
@@ -279,6 +283,48 @@ def part_drive(args, run_id, work):
         print(f"drive: a mounted volume works with CopyTree, Copy, Del, FileRead, FileWrite and ExeFile ({secs:.0f}s)")
 
 
+def part_stress(args, run_id, work):
+    got, secs = run_guest("GsSTest", "GsXOut.TXT", run_id, work, max(args.timeout, 900))
+    lines = got.split("\n")
+    if "NOPATCH" in lines:
+        print("stress: skipped, this kernel does not have the GlassSea patch")
+        return
+    fact = {l.split(" ", 1)[0]: l.split(" ", 1)[1] for l in lines if " " in l}
+    before = len(FAILS)
+    expect("a 37-character name is written, found and read", fact.get("NAME37"), "1 1 1")
+    expect("a 38-character name is refused", fact.get("NAME38"), "0")
+    expect("files of 0, 1, 511, 512, 513, 1024, 65536 and 65537 bytes read back the same", fact.get("SIZES"), "8")
+    expect("a name can be a file, then a directory, then a file", fact.get("KINDS"), "1 1 1 1")
+    expect("a file is not written over a directory, nor a directory made over a file",
+           fact.get("CLOBBER"), "0 1 0 1")
+    expect("nothing can be put below a file", fact.get("UNDERFILE"), "0 0 1")
+    many = (fact.get("MANY") or "0 0 0").split()
+    expect("1500 files in one directory, 60 of them rewritten singly", many[:2], ["1500", "215"])
+    expect("a directory 17 levels down", (fact.get("DEEP") or "").split()[:1], ["1"])
+    expect("a 6 MB file reads back the same", fact.get("BIG"), "1")
+    expect("four tasks writing 40 files each while snapshots are taken: all 160 right, none refused",
+           fact.get("CONC"), "160 0 1")
+    snaps = (fact.get("SNAPS") or "0 0 0 0").split()
+    expect("300 snapshots of one file: newest and oldest read through /.snap, history has all 300",
+           snaps[:3], ["1", "1", "300"])
+    expect("a report with a size limit stays inside it and says it left lines out", fact.get("DIFFCUT"), "1 1")
+    expect("GsCheck of the stressed volume", fact.get("CHECK"), "0")
+    full = (fact.get("FULL") or "0 0 9 0").split()
+    expect("a 3 MB volume filled eight times: writes refused when full, compaction succeeds every time, "
+           "GsCheck clean every time", (int(full[0]) >= 8, full[1], full[2], full[3]), (True, "8", "0", "1"))
+    d = pull("GsX.BIN.C", work)
+    healthy("stressed volume", d)
+    healthy("the volume that was filled and emptied", pull("GsS2.BIN.C", work))
+    pattern = bytes(((i * 31 + (i >> 11)) & 0xFF) for i in range(0x600000))
+    r = tool("glasssea.py", "cat", d, "Big.BIN", check=False)
+    expect("the 6 MB file, read on the host", hashlib.sha256(r.stdout).hexdigest(), hashlib.sha256(pattern).hexdigest())
+    r = tool("glasssea.py", "ls", d, "Many", check=False)
+    expect("the 1500 files, listed on the host", len(r.stdout.decode().splitlines()), 1500)
+    if len(FAILS) == before:
+        print(f"stress: limits, sizes, 1500 files, 4 tasks at once, 300 snapshots, a volume filled 8 times "
+              f"({secs:.0f}s; 1500 files took {many[2]}s, 300 snapshots {snaps[3]}s)")
+
+
 def part_partition(args, run_id, work):
     got, secs = run_guest("GsPTest", "GsPOut.TXT", run_id, work, args.timeout)
     lines = got.split("\n")
@@ -314,6 +360,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree")
     ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--stress", action="store_true", help="also run part 5, which takes a few minutes")
     ap.add_argument("--scratch", default="C", help="FAT32 drive with a /Home directory for results (default C)")
     ap.add_argument("--part", default="D", help="GlassSea partition for part 4 (default D)")
     args = ap.parse_args()
@@ -365,10 +412,11 @@ def main():
             f.write(data)
     for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
-    for n in ("GsTLoad.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC"):
+    for n in ("GsTLoad.HC", "GsTFlush.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC", "GsSTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)
     with open(os.path.join(disc, "RunId.HC"), "w") as f:
-        f.write(f"#define GS_RUN_ID {run_id}\n#define GS_SCRATCH \"{SCRATCH}:/Home\"\n"
+        f.write(f"#define GS_RUN_ID {run_id}\n#define GS_SCRATCH \"{SCRATCH}:/Home\"\n#define GS_SLET '{SCRATCH}'\n"
+                "#include \"T:/GsTFlush\"\n"
                 f"#define GS_PART '{PART}'\n#define GS_PDIR \"{PART}:/GsTest\"\n")
     iso = os.path.join(work, "gstest.iso")
     tool("redsea.py", "mkiso", iso, disc)
@@ -378,6 +426,8 @@ def main():
     part_write(args, run_id, work)
     part_drive(args, run_id, work)
     part_partition(args, run_id, work)
+    if args.stress:
+        part_stress(args, run_id, work)
     if FAILS:
         print(f"FAIL ({len(FAILS)} problem(s)); files kept in {work}")
         sys.exit(1)

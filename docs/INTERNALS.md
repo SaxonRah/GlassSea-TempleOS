@@ -87,6 +87,15 @@ then moves the log's start with one head write. On a boot volume it also
 keeps the states the fall-backs need, and points the boot code and boot menu
 at the files' new places.
 
+## More than one task
+
+TempleOS tasks change places whenever one of them waits for the disk, so two
+of them can be in the middle of GlassSea code at once. Every public function
+in `GlassSea.HC` that reads or changes a mounted volume takes the drive's
+lock, the same one the kernel's file functions take: `Foo()` is `FooU()`
+with the lock held. The lock can be taken again by the task that holds it,
+so these call each other freely.
+
 ## Snapshots as directories
 
 `/.snap` is made up by the driver; nothing on disk changes for it. A

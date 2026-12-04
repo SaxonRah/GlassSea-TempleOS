@@ -85,7 +85,54 @@ class CGsVol
   CGsDirty *dirty;
   I64	b_tail,b_wrap;	//State to return to if the batch fails
   CGsPtr b_root,b_commit;
+  I64	spend;		//Not 0: may write into the reserve (compaction)
+  Bool	del_pending;	//A delete is waiting to be written: its directories may too
 };
+
+//**************** One task at a time ****************
+//A mounted volume is used by every task, through the drive letter and
+//through the functions in this file, and tasks change places whenever one
+//of them waits for the disk. Everything public that reads or changes a
+//volume therefore takes the drive's lock first: FooU() does the work,
+//Foo() is FooU() with the lock held. The lock may be taken again by the
+//task that has it, so these can call each other.
+
+Bool GsLock(CGsVol *v)
+{
+  if (v && v->dv)
+    return DrvLock(v->dv);
+  return FALSE;
+}
+
+U0 GsUnlock(CGsVol *v,Bool unlock)
+{
+  if (unlock)
+    DrvUnlock(v->dv);
+}
+
+I64 GsUsed(CGsVol *v)
+{//Blocks in the log, live or not.
+  if (v->wrap)
+    return v->wrap-v->start+v->tail-16;
+  return v->tail-v->start;
+}
+
+public I64 GsFree(CGsVol *v)
+{//Blocks not in the log. Some of what is in the log may be reclaimable:
+//only compaction finds out how much.
+  return v->blocks-16-GsUsed(v);
+}
+
+public I64 GsReserve(CGsVol *v)
+{//Blocks that ordinary writes leave free: an eighth of the volume. An
+//append-only volume that is allowed to fill completely is stuck. It cannot
+//delete, because a delete writes new directories, and it cannot compact,
+//because compacting moves live objects into free space. Deleting may use
+//half of this; compacting all of it. Compaction can move any object that
+//is smaller than the free space, so with this kept free, nothing smaller
+//than a sixteenth of the volume can block it.
+  return MaxI64(v->blocks>>3,8);
+}
 
 extern Bool GsFlush(CGsVol *v,U8 *label=NULL,U8 *note=NULL);
 
@@ -384,12 +431,20 @@ public Bool GsFindFrom(CGsVol *v,CGsPtr *root,U8 *path,CGsEntry *res)
   }
 }
 
-public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
+Bool GsFindU(CGsVol *v,U8 *path,CGsEntry *res)
 {//Look up a path in the current files.
   return GsFindFrom(v,&v->root,path,res);
 }
 
-public U8 *GsFileRead(CGsVol *v,U8 *path,I64 *_size=NULL,Bool raw=FALSE)
+public Bool GsFind(CGsVol *v,U8 *path,CGsEntry *res)
+{//See GsFindU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsFindU(v,path,res);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+U8 *GsFileReadU(CGsVol *v,U8 *path,I64 *_size=NULL,Bool raw=FALSE)
 {//Read a whole file. Files named *.Z are expanded unless raw.
   CGsEntry e;
   CGsPtr p;
@@ -415,7 +470,15 @@ public U8 *GsFileRead(CGsVol *v,U8 *path,I64 *_size=NULL,Bool raw=FALSE)
   return buf;
 }
 
-public U0 GsDir(CGsVol *v,U8 *path="/")
+public U8 *GsFileRead(CGsVol *v,U8 *path,I64 *_size=NULL,Bool raw=FALSE)
+{//See GsFileReadU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  U8 *res_=GsFileReadU(v,path,_size,raw);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+U0 GsDirU(CGsVol *v,U8 *path="/")
 {//List a directory.
   CGsEntry d,*e;
   CGsPtr p;
@@ -441,6 +504,13 @@ public U0 GsDir(CGsVol *v,U8 *path="/")
   Free(tree);
 }
 
+public U0 GsDir(CGsVol *v,U8 *path="/")
+{//See GsDirU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  GsDirU(v,path);
+  GsUnlock(v,lock_);
+}
+
 public U0 GsType(CGsVol *v,U8 *path)
 {//Print a text file.
   U8 *buf;
@@ -461,7 +531,7 @@ public I64 GsExe(CGsVol *v,U8 *path)
   return res;
 }
 
-public U0 GsLog(CGsVol *v)
+U0 GsLogU(CGsVol *v)
 {//List snapshots, newest first.
   CGsPtr p;
   CGsCommit *c;
@@ -480,6 +550,13 @@ public U0 GsLog(CGsVol *v)
   }
 }
 
+public U0 GsLog(CGsVol *v)
+{//See GsLogU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  GsLogU(v);
+  GsUnlock(v,lock_);
+}
+
 //**************** Writing ****************
 //Rule: objects first, head last. Nothing is ever overwritten except the
 //two head slots, and those alternate.
@@ -488,13 +565,24 @@ Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
 {//Add one object at the end of the log.
   CGsHdr *hdr;
   U8 *buf;
-  I64 blks=(size+511)>>9;
+  I64 blks=(size+511)>>9,left;
   if (!v->writable) {
     "GlassSea: volume is open read-only\n";
     return FALSE;
   }
 //The live log runs from start to tail and may go round the end of the
 //volume once (wrap marks where). Free space is whatever is not in it.
+  if (!v->spend) {
+    left=GsFree(v)-1-blks;
+    if (v->del_pending && type==GS_TREE)
+      left+=GsReserve(v)>>1;
+    if (left<GsReserve(v)) {
+      "GlassSea: volume full.  %d KB are free, and %d KB are kept free for\n"
+	    "deleting and compacting.  Delete files or forget old snapshots,\n"
+	    "then compact: see GsCompactDrv().\n",GsFree(v)>>1,GsReserve(v)>>1;
+      return FALSE;
+    }
+  }
   if (v->tail>=v->start && !v->wrap) {
     if (v->tail+1+blks>v->blocks) {
       if (16+1+blks>v->start) {
@@ -784,6 +872,7 @@ U0 GsBatchSave(CGsVol *v)
   MemCpy(&v->b_root,&v->root,sizeof(CGsPtr));
   MemCpy(&v->b_commit,&v->commit,sizeof(CGsPtr));
   v->failed=FALSE;
+  v->del_pending=FALSE;
 }
 
 U0 GsBatchUndo(CGsVol *v)
@@ -862,17 +951,32 @@ Bool GsFlush(CGsVol *v,U8 *label=NULL,U8 *note=NULL)
   return TRUE;
 }
 
-public U0 GsBegin(CGsVol *v)
+U0 GsBeginU(CGsVol *v)
 {//Start a batch: see the note above.
   if (!v->batch++)
     GsBatchSave(v);
 }
 
-public Bool GsEnd(CGsVol *v)
+public U0 GsBegin(CGsVol *v)
+{//See GsBeginU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  GsBeginU(v);
+  GsUnlock(v,lock_);
+}
+
+Bool GsEndU(CGsVol *v)
 {//End a batch. The outermost GsEnd() writes it; FALSE means it was undone.
   if (v->batch>0 && --v->batch)
     return TRUE;
   return GsFlush(v);
+}
+
+public Bool GsEnd(CGsVol *v)
+{//See GsEndU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsEndU(v);
+  GsUnlock(v,lock_);
+  return res_;
 }
 
 Bool GsDone(CGsVol *v,Bool ok)
@@ -889,7 +993,7 @@ Bool GsSync(CGsVol *v)
   return TRUE;
 }
 
-public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt=0)
+Bool GsBlobWriteU(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt=0)
 {//Store bytes exactly as given under path.
   CGsEntry e,old;
   CGsPtr p;
@@ -897,9 +1001,14 @@ public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt
   MemSet(&e,0,sizeof(CGsEntry));
   e.attr=(attr&~RS_ATTR_DIR)|RS_ATTR_CONTIGUOUS;
   Sha256(buf,size,e.hash);
-  if (GsFind(v,path,&old) && *old.name && !(old.attr&RS_ATTR_DIR) &&
-	old.size==size && !MemCmp(old.hash,e.hash,32))
-    return TRUE;	//Same contents already there: nothing to do.
+  if (GsFind(v,path,&old)) {
+    if (old.attr&RS_ATTR_DIR) {//Never a file in place of a directory and all in it
+      "GlassSea: %s is a directory\n",path;
+      return FALSE;
+    }
+    if (old.size==size && !MemCmp(old.hash,e.hash,32))
+      return TRUE;	//Same contents already there: nothing to do.
+  }
   GsBegin(v);
   if (ok=GsAppend(v,GS_BLOB,buf,size,e.hash,&p)) {
     e.addr=p.addr;
@@ -911,6 +1020,14 @@ public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt
     ok=GsApply(v,path,&e);
   }
   return GsDone(v,ok);
+}
+
+public Bool GsBlobWrite(CGsVol *v,U8 *path,U8 *buf,I64 size,I64 attr=0,CDate cdt=0)
+{//See GsBlobWriteU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsBlobWriteU(v,path,buf,size,attr,cdt);
+  GsUnlock(v,lock_);
+  return res_;
 }
 
 public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
@@ -925,13 +1042,14 @@ public Bool GsFileWrite(CGsVol *v,U8 *path,U8 *buf,I64 size)
   return res;
 }
 
-public Bool GsDel(CGsVol *v,U8 *path,Bool quiet=FALSE)
+Bool GsDelU(CGsVol *v,U8 *path,Bool quiet=FALSE)
 {//Remove a file or a whole directory.
   Bool ok;
   if (!v->writable)
     ok=FALSE;
   else {
     GsBegin(v);
+    v->del_pending=TRUE;	//Until the batch this is part of has been written
     ok=GsDone(v,GsApply(v,path,NULL));
   }
   if (!ok && !quiet)
@@ -939,7 +1057,15 @@ public Bool GsDel(CGsVol *v,U8 *path,Bool quiet=FALSE)
   return ok;
 }
 
-public Bool GsMkDir(CGsVol *v,U8 *path)
+public Bool GsDel(CGsVol *v,U8 *path,Bool quiet=FALSE)
+{//See GsDelU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsDelU(v,path,quiet);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsMkDirU(CGsVol *v,U8 *path)
 {//Make an empty directory (and any missing parents).
   CGsEntry e;
   U8 *norm;
@@ -955,7 +1081,15 @@ public Bool GsMkDir(CGsVol *v,U8 *path)
   return ok;
 }
 
-public Bool GsSnap(CGsVol *v,U8 *name,U8 *note=NULL)
+public Bool GsMkDir(CGsVol *v,U8 *path)
+{//See GsMkDirU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsMkDirU(v,path);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsSnapU(CGsVol *v,U8 *name,U8 *note=NULL)
 {//Take a named snapshot of the current files, pending ones included. The
 //note is a line or two (up to 255 characters) on what the snapshot is for;
 //GsLog() and GsBrowse() show it.
@@ -966,7 +1100,15 @@ public Bool GsSnap(CGsVol *v,U8 *name,U8 *note=NULL)
   return GsFlush(v,name,note);
 }
 
-public U0 GsPolicySet(CGsVol *v,I64 policy)
+public Bool GsSnap(CGsVol *v,U8 *name,U8 *note=NULL)
+{//See GsSnapU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsSnapU(v,name,note);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+U0 GsPolicySetU(CGsVol *v,I64 policy)
 {//When snapshots are taken unasked: 0=never, GS_POLICY_EVERY_WRITE=after
 //every write, GS_POLICY_ON_BOOT=after each successful boot from this volume.
   if (v->writable && GsSync(v)) {
@@ -976,9 +1118,16 @@ public U0 GsPolicySet(CGsVol *v,I64 policy)
   }
 }
 
+public U0 GsPolicySet(CGsVol *v,I64 policy)
+{//See GsPolicySetU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  GsPolicySetU(v,policy);
+  GsUnlock(v,lock_);
+}
+
 extern Bool GsSnapDirRoot(CGsVol *v,U8 *name,CGsPtr *root);
 
-public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
+Bool GsResolveU(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
 {//ref is "head", a snapshot name, "~N" for the Nth snapshot back, or the
 //name of a snapshot's directory under /.snap.
   CGsPtr p;
@@ -1010,6 +1159,14 @@ public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
   return found;
 }
 
+public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
+{//See GsResolveU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsResolveU(v,ref,root,quiet);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
 //**************** Snapshots as directories ****************
 //Every snapshot can be read as a directory under /.snap, so that Dir, Ed,
 //Copy, #include and Diff work on old versions:
@@ -1026,7 +1183,7 @@ public Bool GsResolve(CGsVol *v,U8 *ref,CGsPtr *root,Bool quiet=FALSE)
 #define GS_SNAP_DIR	".snap"
 #define GS_SNAP_CLUS	1	//Its "cluster": block 1 is a head slot, never a directory
 
-public CGsEntry *GsSnapList(CGsVol *v,I64 *_n)
+CGsEntry *GsSnapListU(CGsVol *v,I64 *_n)
 {//One directory entry per snapshot, newest first.
   CGsPtr p;
   CGsCommit *c;
@@ -1084,6 +1241,14 @@ public CGsEntry *GsSnapList(CGsVol *v,I64 *_n)
   return res;
 }
 
+public CGsEntry *GsSnapList(CGsVol *v,I64 *_n)
+{//See GsSnapListU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  CGsEntry *res_=GsSnapListU(v,_n);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
 Bool GsSnapDirRoot(CGsVol *v,U8 *name,CGsPtr *root)
 {//The root of the snapshot whose directory under /.snap has this name.
   CGsEntry *e;
@@ -1100,7 +1265,7 @@ Bool GsSnapDirRoot(CGsVol *v,U8 *name,CGsPtr *root)
   return res;
 }
 
-public Bool GsSnapRoot(CGsVol *v,U8 *name,CGsPtr *root,CGsEntry *_e=NULL)
+Bool GsSnapRootU(CGsVol *v,U8 *name,CGsPtr *root,CGsEntry *_e=NULL)
 {//The root directory of the snapshot whose directory under /.snap is name.
   CGsEntry *e,tmp;
   I64 i,n;
@@ -1129,6 +1294,14 @@ public Bool GsSnapRoot(CGsVol *v,U8 *name,CGsPtr *root,CGsEntry *_e=NULL)
   return res;
 }
 
+public Bool GsSnapRoot(CGsVol *v,U8 *name,CGsPtr *root,CGsEntry *_e=NULL)
+{//See GsSnapRootU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsSnapRootU(v,name,root,_e);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
 public U8 *GsSnapPath(U8 *path)
 {//If path is /.snap or below it, the part after ".snap"; else NULL.
   while (*path=='/')
@@ -1138,7 +1311,7 @@ public U8 *GsSnapPath(U8 *path)
   return path+5;
 }
 
-public Bool GsLookup(CGsVol *v,U8 *path,CGsEntry *res)
+Bool GsLookupU(CGsVol *v,U8 *path,CGsEntry *res)
 {//GsFind() that also understands paths under /.snap.
   U8 name[64],*rest=GsSnapPath(path);
   CGsPtr root;
@@ -1166,7 +1339,15 @@ public Bool GsLookup(CGsVol *v,U8 *path,CGsEntry *res)
   return GsFindFrom(v,&root,rest,res);
 }
 
-public Bool GsRollback(CGsVol *v,U8 *ref)
+public Bool GsLookup(CGsVol *v,U8 *path,CGsEntry *res)
+{//See GsLookupU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsLookupU(v,path,res);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsRollbackU(CGsVol *v,U8 *ref)
 {//Make a snapshot's files current again. The state being left is
 //snapshotted first, so a rollback can itself be rolled back.
   CGsPtr target;
@@ -1191,7 +1372,15 @@ public Bool GsRollback(CGsVol *v,U8 *ref)
   return TRUE;
 }
 
-public Bool GsRestore(CGsVol *v,U8 *path,U8 *ref)
+public Bool GsRollback(CGsVol *v,U8 *ref)
+{//See GsRollbackU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsRollbackU(v,ref);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsRestoreU(CGsVol *v,U8 *path,U8 *ref)
 {//Bring one file back as it was in a snapshot. The rest stays as it is.
   CGsPtr at,p;
   CGsEntry e;
@@ -1212,7 +1401,15 @@ public Bool GsRestore(CGsVol *v,U8 *path,U8 *ref)
   return ok;
 }
 
-public Bool GsRootSet(CGsVol *v,CGsPtr *root)
+public Bool GsRestore(CGsVol *v,U8 *path,U8 *ref)
+{//See GsRestoreU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsRestoreU(v,path,ref);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsRootSetU(CGsVol *v,CGsPtr *root)
 {//Make a root directory current, as GsRollback() does, given its pointer.
   if (!v->writable || !GsSync(v))
     return FALSE;
@@ -1223,46 +1420,86 @@ public Bool GsRootSet(CGsVol *v,CGsPtr *root)
   return TRUE;
 }
 
+public Bool GsRootSet(CGsVol *v,CGsPtr *root)
+{//See GsRootSetU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsRootSetU(v,root);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
 //**************** Reclaiming space ****************
-//Nothing is ever freed in place. GsCompact() copies everything that can
-//still be reached to the free end of the log, then lets go of all the old
-//copies at once with a single head write. Hashes do not change, because
-//they never covered addresses; only the addresses inside trees and
-//commits do. If it fails part way, nothing has been published and the
-//volume is as it was.
+//Nothing is ever freed in place. GsCompact() copies what can still be
+//reached to the free end of the log, then lets go of the old copies with a
+//single head write. Hashes do not change, because they never covered
+//addresses; only the addresses inside trees and commits do. If it fails
+//part way, nothing has been published and the volume is as it was.
+//
+//Copying everything at once needs as much free space as there is live
+//data. When there is less, the log is cleaned in parts, oldest first: one
+//pass moves the live objects out of a stretch at the start of the log,
+//writes anew the directories and snapshots that point at them, leaves
+//everything else where it is, and moves the start of the log past the
+//stretch. Each pass is one head write, as safe as the whole.
 
 class CGsMemo
-{//Old address -> new address of every object copied so far.
+{//Old address -> new address of every object dealt with so far (the same
+//address, for one that stays where it is). A hash table.
   I64	n,cap,*old,*neu,
-	first;	//Address of the first copy, the new start of the log
+	first,	//Address of the first copy
+	r_start,r_wrap,r_len;	//The stretch to clear: r_len blocks from r_start
   Bool	ok;
 };
+
+I64 GsMemoSlot(CGsMemo *m,I64 old)
+{
+  I64 i=(old*0x9E3779B1>>7)&(m->cap-1);
+  while (m->old[i] && m->old[i]!=old)
+    i=(i+1)&(m->cap-1);
+  return i;
+}
 
 I64 GsMemoGet(CGsMemo *m,I64 old)
 {
   I64 i;
-  for (i=0;i<m->n;i++)
-    if (m->old[i]==old)
-      return m->neu[i];
+  if (!m->cap)
+    return -1;
+  i=GsMemoSlot(m,old);
+  if (m->old[i])
+    return m->neu[i];
   return -1;
 }
 
 U0 GsMemoPut(CGsMemo *m,I64 old,I64 neu)
 {
-  I64 *a,*b;
-  if (m->n==m->cap) {
-    m->cap=m->cap*2+64;
-    a=MAlloc(m->cap*8);
-    b=MAlloc(m->cap*8);
-    MemCpy(a,m->old,m->n*8);
-    MemCpy(b,m->neu,m->n*8);
-    Free(m->old);
-    Free(m->neu);
-    m->old=a;
-    m->neu=b;
+  I64 *a=m->old,*b=m->neu,i,j,cap=m->cap;
+  if (m->n*2>=m->cap) {
+    m->cap=m->cap*2;
+    if (!m->cap)
+      m->cap=256;
+    m->old=CAlloc(m->cap*8);
+    m->neu=CAlloc(m->cap*8);
+    for (i=0;i<cap;i++)
+      if (a[i]) {
+	j=GsMemoSlot(m,a[i]);
+	m->old[j]=a[i];
+	m->neu[j]=b[i];
+      }
+    Free(a);
+    Free(b);
   }
-  m->old[m->n]=old;
-  m->neu[m->n++]=neu;
+  i=GsMemoSlot(m,old);
+  if (!m->old[i])
+    m->n++;
+  m->old[i]=old;
+  m->neu[i]=neu;
+}
+
+Bool GsCpIn(CGsMemo *m,I64 addr)
+{//Is the object at addr in the stretch being cleared?
+  if (addr>=m->r_start)
+    return addr-m->r_start<m->r_len;
+  return m->r_wrap-m->r_start+addr-16<m->r_len;
 }
 
 I64 GsCpPut(CGsVol *v,CGsMemo *m,I64 type,U8 *payload,CGsPtr *p)
@@ -1283,6 +1520,10 @@ I64 GsCpBlob(CGsVol *v,CGsMemo *m,CGsPtr *p)
   U8 *buf;
   I64 res=GsMemoGet(m,p->addr);
   if (res<0) {
+    if (!GsCpIn(m,p->addr)) {//Stays where it is
+      GsMemoPut(m,p->addr,p->addr);
+      return p->addr;
+    }
     res=0;
     if (buf=GsLoad(v,p,GS_BLOB)) {
       res=GsCpPut(v,m,GS_BLOB,buf,p);
@@ -1294,10 +1535,13 @@ I64 GsCpBlob(CGsVol *v,CGsMemo *m,CGsPtr *p)
 }
 
 I64 GsCpTree(CGsVol *v,CGsMemo *m,CGsPtr *p)
-{//Children first, so the copy can carry their new addresses.
+{//Children first, so that a copy can carry their new addresses. A
+//directory is written anew if it is in the stretch being cleared or if
+//anything below it has moved.
   CGsEntry *e;
   CGsPtr q;
-  I64 i,res=GsMemoGet(m,p->addr);
+  I64 i,addr,res=GsMemoGet(m,p->addr);
+  Bool moved=GsCpIn(m,p->addr);
   if (res>=0)
     return res;
   if (!(e=GsLoad(v,p,GS_TREE))) {
@@ -1307,22 +1551,59 @@ I64 GsCpTree(CGsVol *v,CGsMemo *m,CGsPtr *p)
   for (i=0;i<p->size/128 && m->ok;i++) {
     GsEntryPtr(&e[i],&q);
     if (e[i].attr&RS_ATTR_DIR)
-      e[i].addr=GsCpTree(v,m,&q);
+      addr=GsCpTree(v,m,&q);
     else
-      e[i].addr=GsCpBlob(v,m,&q);
+      addr=GsCpBlob(v,m,&q);
+    if (addr!=e[i].addr)
+      moved=TRUE;
+    e[i].addr=addr;
   }
   res=0;
-  if (m->ok)
-    res=GsCpPut(v,m,GS_TREE,e,p);
+  if (m->ok) {
+    if (moved)
+      res=GsCpPut(v,m,GS_TREE,e,p);
+    else {
+      res=p->addr;
+      GsMemoPut(m,res,res);
+    }
+  }
   Free(e);
   return res;
 }
 
+I64 GsLogCut(CGsVol *v,I64 want,I64 *_next)
+{//Walk the log from its start, object by object, until at least want
+//blocks have been passed or it ends. Returns the blocks passed and where
+//that leaves off; -1 if the log cannot be followed.
+  CGsHdr *hdr=MAlloc(512);
+  U8 sum[32];
+  I64 addr=v->start,n,acc=0,guard=0;
+  while (acc<want && addr!=v->tail && acc>=0) {
+    if (v->wrap && addr==v->wrap)
+      addr=16;
+    else {
+      GsBlkRead(v,hdr,addr,1);
+      Sha256(hdr,64,sum);
+      if (MemCmp(hdr->magic,"GSOBJECT",8) || MemCmp(sum,hdr->hdr_check,32) ||
+	    guard++>v->blocks)
+	acc=-1;
+      else {
+	n=1+(hdr->size+511)>>9;
+	addr+=n;
+	acc+=n;
+      }
+    }
+  }
+  if (v->wrap && addr==v->wrap && addr!=v->tail)
+    addr=16;
+  Free(hdr);
+  *_next=addr;
+  return acc;
+}
+
 public I64 GsLive(CGsVol *v)
 {//Blocks in the log, live or not.
-  if (v->wrap)
-    return v->wrap-v->start+v->tail-16;
-  return v->tail-v->start;
+  return GsUsed(v);
 }
 
 //**************** Checking a volume ****************
@@ -1402,7 +1683,7 @@ U0 GsCkTree(CGsVol *v,U8 *map,CGsPtr *p,U8 *what)
   Free(e);
 }
 
-public I64 GsCheck(CGsVol *v)
+I64 GsCheckU(CGsVol *v)
 {//Verify a whole volume, as "glasssea.py check" does on the host. First
 //walk the log from object to object and check every header and every
 //content hash. Then follow every pointer from the current files and from
@@ -1493,20 +1774,33 @@ public I64 GsCheck(CGsVol *v)
   return gs_ck_errs;
 }
 
-public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
-	CGsPtr *blobs=NULL,I64 blob_cnt=0)
-{//Reclaim space. keep=N forgets all but the newest N snapshots (-1 keeps
-//them all). trees and blobs are further things to keep that nothing in the
-//volume points to; their addresses are updated in place.
+public I64 GsCheck(CGsVol *v)
+{//See GsCheckU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  I64 res_=GsCheckU(v);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
+Bool GsCpPass(CGsVol *v,I64 keep,CGsPtr *trees,I64 tree_cnt,
+	CGsPtr *blobs,I64 blob_cnt,I64 len,I64 next,Bool whole)
+{//One pass: clear the first len blocks of the log, which end at next.
+//whole: that is all of it. FALSE if there is not the space, and then
+//nothing has changed.
   CGsMemo m;
   CGsCommit **cs,*c;
-  CGsPtr p,*ps,new_root,new_commit;
+  CGsPtr p,*ps,*xt,*xb,new_root,new_commit;
   I64 i,n=0,addr,prev=0,old_tail=v->tail,old_wrap=v->wrap;
-  if (!v->writable || !GsSync(v))
-    return FALSE;
   MemSet(&m,0,sizeof(CGsMemo));
   m.first=-1;
   m.ok=TRUE;
+  m.r_start=v->start;
+  m.r_wrap=v->wrap;
+  m.r_len=len;
+  xt=MAlloc((tree_cnt+1)*sizeof(CGsPtr));	//Only a pass that succeeds
+  xb=MAlloc((blob_cnt+1)*sizeof(CGsPtr));	//may change the caller's
+  MemCpy(xt,trees,tree_cnt*sizeof(CGsPtr));
+  MemCpy(xb,blobs,blob_cnt*sizeof(CGsPtr));
 
   MemCpy(&p,&v->commit,sizeof(CGsPtr));	//Count the snapshots to keep
   while (p.addr && n!=keep && (c=GsLoad(v,&p,GS_COMMIT))) {
@@ -1523,25 +1817,34 @@ public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
     MemCpy(&p,&cs[i]->parent,sizeof(CGsPtr));
   }
 
+  v->spend++;
   MemCpy(&new_root,&v->root,sizeof(CGsPtr));
   new_root.addr=GsCpTree(v,&m,&v->root);
   for (i=n-1;i>=0 && m.ok;i--) {//Oldest kept first
-    cs[i]->root.addr=GsCpTree(v,&m,&cs[i]->root);
-    cs[i]->parent.addr=prev;	//0 for the oldest: its parent's hash stays,
-				//so its own hash does, but history ends here
-    if (m.ok)
-      prev=GsCpPut(v,&m,GS_COMMIT,cs[i],&ps[i]);
+    addr=GsCpTree(v,&m,&cs[i]->root);
+//prev is 0 for the oldest: its parent's hash stays, so its own hash
+//does, but history ends here.
+    if (m.ok) {
+      if (addr!=cs[i]->root.addr || prev!=cs[i]->parent.addr ||
+	    GsCpIn(&m,ps[i].addr)) {
+	cs[i]->root.addr=addr;
+	cs[i]->parent.addr=prev;
+	prev=GsCpPut(v,&m,GS_COMMIT,cs[i],&ps[i]);
+      } else
+	prev=ps[i].addr;	//Nothing about it has changed
+    }
   }
   for (i=0;i<tree_cnt && m.ok;i++)
-    if (trees[i].addr) {
-      addr=GsCpTree(v,&m,&trees[i]);
-      trees[i].addr=addr;
+    if (xt[i].addr) {
+      addr=GsCpTree(v,&m,&xt[i]);
+      xt[i].addr=addr;
     }
   for (i=0;i<blob_cnt && m.ok;i++)
-    if (blobs[i].addr) {
-      addr=GsCpBlob(v,&m,&blobs[i]);
-      blobs[i].addr=addr;
+    if (xb[i].addr) {
+      addr=GsCpBlob(v,&m,&xb[i]);
+      xb[i].addr=addr;
     }
+  v->spend--;
   MemSet(&new_commit,0,sizeof(CGsPtr));
   if (n) {
     MemCpy(&new_commit,&v->commit,sizeof(CGsPtr));
@@ -1553,23 +1856,94 @@ public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
   Free(ps);
   Free(m.old);
   Free(m.neu);
-  if (!m.ok) {
+  if (m.ok) {
+    MemCpy(trees,xt,tree_cnt*sizeof(CGsPtr));
+    MemCpy(blobs,xb,blob_cnt*sizeof(CGsPtr));
+    MemCpy(&v->root,&new_root,sizeof(CGsPtr));
+    MemCpy(&v->commit,&new_commit,sizeof(CGsPtr));
+    if (whole && m.first>=0)
+      v->start=m.first;	//Everything was copied: the log is the copies
+    else
+      v->start=next;
+    if (v->start<=v->tail)
+      v->wrap=0;	//What is left does not go round the end
+    GsHeadWrite(v);
+    GsBatchSave(v);
+  } else {
     v->tail=old_tail;
     v->wrap=old_wrap;
-    "GlassSea: not enough free space to compact\n";
-    return FALSE;
   }
-  MemCpy(&v->root,&new_root,sizeof(CGsPtr));
-  MemCpy(&v->commit,&new_commit,sizeof(CGsPtr));
-  v->start=m.first;
-  if (m.first<v->tail)
-    v->wrap=0;	//The copies do not go round the end, so nothing does now
-  GsHeadWrite(v);
-  GsBatchSave(v);
+  Free(xt);
+  Free(xb);
+  return m.ok;
+}
+
+Bool GsCompactU(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
+	CGsPtr *blobs=NULL,I64 blob_cnt=0,I64 *_left=NULL)
+{//Reclaim space. keep=N forgets all but the newest N snapshots (-1 keeps
+//them all). trees and blobs are further things to keep that nothing in the
+//volume points to; their addresses are updated in place.
+//Everything is copied at once if there is room, else the log is cleaned
+//in parts. With _left, one part is done per call: start with *_left=0 and
+//call again while it comes back above 0. (A caller that keeps addresses
+//elsewhere, as a boot volume does, must update them after each part.)
+  I64 left=0,len,want,acc,last,next;
+  Bool ok,quiet;
+  if (!v->writable || !GsSync(v))
+    return FALSE;
+  if (_left)
+    left=*_left;
+  if (left<=0)
+    left=GsUsed(v);
+  do {
+    len=GsUsed(v);
+    want=MinI64(left,len);
+    ok=FALSE;
+    last=0;
+    while (!ok && want>0) {
+      acc=GsLogCut(v,want,&next);
+      if (acc<0) {
+	"GlassSea: the log cannot be followed; see GsCheck()\n";
+	return FALSE;
+      }
+      if (acc==last)	//Asking for less made no difference: one object is in the way
+	want=0;
+      else {
+	quiet=Silent;	//A pass that does not fit says "volume full"
+	ok=GsCpPass(v,keep,trees,tree_cnt,blobs,blob_cnt,acc,next,acc>=len);
+	Silent(quiet);
+	last=acc;
+	if (!ok)
+	  want=acc/2;
+      }
+    }
+    if (!ok) {
+      "GlassSea: not enough free space to compact (%d KB free).\n"
+	    "Moving the oldest part of the log needs more than that: delete\n"
+	    "files, or keep fewer snapshots, and try again.\n",GsFree(v)>>1;
+      if (_left)
+	*_left=left;
+      return FALSE;
+    }
+    left-=acc;
+  } while (left>0 && !_left);
+  if (_left)
+    *_left=left;
   return TRUE;
 }
 
+public Bool GsCompact(CGsVol *v,I64 keep=-1,CGsPtr *trees=NULL,I64 tree_cnt=0,
+	CGsPtr *blobs=NULL,I64 blob_cnt=0,I64 *_left=NULL)
+{//See GsCompactU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  Bool res_=GsCompactU(v,keep,trees,tree_cnt,blobs,blob_cnt,_left);
+  GsUnlock(v,lock_);
+  return res_;
+}
+
 U8 *gs_diff_out=NULL;	//If set, GsDiff appends here instead of printing.
+I64 gs_diff_room=-1,	//Characters gs_diff_out may still take; -1: no limit
+    gs_diff_cut=0;	//Lines left out because it was full
 
 U0 (*gs_diff_fp)(U8 *kind,U8 *prefix,CGsEntry *e,U8 *slash);	//If set, called for
 gs_diff_fp=NULL;		//each difference; nothing is printed or appended
@@ -1577,13 +1951,21 @@ gs_diff_fp=NULL;		//each difference; nothing is printed or appended
 U0 GsDiffLine(U8 *kind,U8 *prefix,CGsEntry *e)
 {
   U8 *slash="";
+  I64 need;
   if ((e->attr&RS_ATTR_DIR) && *kind!='M')
     slash="/";
   if (gs_diff_fp)
     (*gs_diff_fp)(kind,prefix,e,slash);
-  else if (gs_diff_out)
-    CatPrint(gs_diff_out,"%s %s%s%s\n",kind,prefix,e->name,slash);
-  else
+  else if (gs_diff_out) {
+    need=StrLen(prefix)+StrLen(e->name)+4;
+    if (gs_diff_room<0)
+      CatPrint(gs_diff_out,"%s %s%s%s\n",kind,prefix,e->name,slash);
+    else if (gs_diff_room>=need) {
+      CatPrint(gs_diff_out,"%s %s%s%s\n",kind,prefix,e->name,slash);
+      gs_diff_room-=need;
+    } else
+      gs_diff_cut++;
+  } else
     "%s %s%s%s\n",kind,prefix,e->name,slash;
 }
 
@@ -1630,12 +2012,19 @@ U0 GsDiffTree(CGsVol *v,CGsPtr *a,CGsPtr *b,U8 *prefix)
   Free(tb);
 }
 
-public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
+U0 GsDiffU(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
 {//Show what changed from a to b: A=added, D=deleted, M=modified.
   CGsPtr a,b;
   GsSync(v);	//Compare what is on disk, so write anything pending first
   if (GsResolve(v,ref_a,&a) && GsResolve(v,ref_b,&b))
     GsDiffTree(v,&a,&b,"");
+}
+
+public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
+{//See GsDiffU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  GsDiffU(v,ref_a,ref_b);
+  GsUnlock(v,lock_);
 }
 
 //**************** Line by line ****************
@@ -1705,7 +2094,7 @@ U0 GsDiffText(U8 mark,I64 num,U8 *line)
 
 #define GS_DIFF_CELLS	8000000	//Largest table of changed old lines x new lines
 
-public I64 GsDiffFile(CGsVol *v,U8 *path,U8 *ref_a,U8 *ref_b="head")
+I64 GsDiffFileU(CGsVol *v,U8 *path,U8 *ref_a,U8 *ref_b="head")
 {//Show what changed inside one text file from a to b, line by line:
 //"-" and the old line number for a line that went, "+" and the new line
 //number for a line that came. Returns the number of such lines, 0 if the
@@ -1785,6 +2174,14 @@ public I64 GsDiffFile(CGsVol *v,U8 *path,U8 *ref_a,U8 *ref_b="head")
   Free(ta);
   Free(tb);
   return res;
+}
+
+public I64 GsDiffFile(CGsVol *v,U8 *path,U8 *ref_a,U8 *ref_b="head")
+{//See GsDiffFileU(). This takes the drive's lock, if the volume is mounted.
+  Bool lock_=GsLock(v);
+  I64 res_=GsDiffFileU(v,path,ref_a,ref_b);
+  GsUnlock(v,lock_);
+  return res_;
 }
 
 U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)

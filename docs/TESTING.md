@@ -23,10 +23,23 @@ the repository's copy of the library first, so it tests your checkout.
 | write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check` |
 | drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on; reads snapshots through `/.snap` and is refused writes there; `GsDiffFile`; `GsHist` against `glasssea.py hist`; that `GsBrowse` runs |
 | partition | The guest uses a GlassSea partition, and the host checks the partition itself |
+| stress (`--stress`) | Limits on names and sizes, a file against a directory of the same name, 1500 files in one directory, deep directories, a 6 MB file, four tasks writing while a fifth takes snapshots, 300 snapshots of one file, and a 3 MB volume filled, emptied and compacted eight times |
 
 The VM is the one `TOS_VM` names (`build` during a build). `--scratch` is the
 FAT32 drive for result files and `--part` the GlassSea partition; on a system
 installed from the disc that is `--scratch D --part C`.
+
+## Torture test
+
+    python vm.py --vm build boot
+    python tests/torture_test.py --stops 200 --mb 4
+
+`tests/torture_test.py` is about crashes. Inside the VM a workload writes,
+deletes, snapshots, rolls back and compacts a small volume without pause.
+The host pauses the VM at random moments, copies the volume out exactly as
+it is on the disk, and runs `glasssea.py check` on it: every such moment
+must be a valid volume. `--mb 4` makes the volume small enough to be full
+most of the time, which is where compaction has to work in parts.
 
 ## Disc test
 
@@ -58,9 +71,12 @@ the installed system:
    current system. Then the same with the snapshot whose kernel hangs: that
    boot hangs, and the next must be the current system, with nothing taken
    for a failed kernel install.
-8. The rescue system boots and can use the GlassSea drive.
+8. **Power cuts.** The installed system is reset four times, without
+   warning, while it writes to and compacts the drive it runs from. It must
+   boot each time and the volume must be whole.
+9. The rescue system boots and can use the GlassSea drive.
 
-`--quick` leaves out 3 to 7. The "GlassSea only" layout has no FAT32 drive
+`--quick` leaves out 3 to 8. The "GlassSea only" layout has no FAT32 drive
 for the guest tests' result files, so it is checked by booting it and
 inspecting the volume from the host.
 

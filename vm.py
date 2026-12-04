@@ -413,7 +413,7 @@ def main():
             if cd and not cd[0].get("tray_open") and cd[0].get("inserted", {}).get("file") == path:
                 break
             time.sleep(0.2)
-        time.sleep(1)                       # and for the guest to be able to notice
+        time.sleep(3)                       # and for the guest to be able to notice
     elif a.c == "shot":
         q.shot(a.path)
     elif a.c == "type":

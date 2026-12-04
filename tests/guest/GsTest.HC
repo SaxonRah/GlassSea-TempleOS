@@ -134,5 +134,6 @@ GsTestCheck("GsBad3.BIN");
 gs_o+=StrLen(StrPrint(gs_o,"EXE %d\n",gs_exe_probe));
 gs_o+=StrLen(StrPrint(gs_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsOut.TXT",gs_out,StrLen(gs_out));
+GsTFlush;	//The host reads the disk, not TempleOS's cache
 Free(gs_out);
 "GlassSea guest test finished.\n";

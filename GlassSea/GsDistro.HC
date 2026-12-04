@@ -11,7 +11,8 @@
 
 U8 *GsDistroIns(U8 *buf,U8 *before,U8 *line)
 {//A copy of buf with line put in front of the first place before occurs.
-  U8 *p=StrFind(before,buf),*res,ch;
+  U8 *p=StrFind(before,buf),*res;
+  I64 ch;
   if (!p)
     return NULL;
   ch=*p;
@@ -52,6 +53,7 @@ U0 GsDistroTree(U8 *name)
 public Bool GsDistro(U8 *_out="C:/Tmp/GlassSea.ISO.C")
 {
   U8 *out=FileNameAbs(_out);
+  CDrv *dv;
   Bool res;
   Drv('C');
   Cd("/");
@@ -95,6 +97,15 @@ public Bool GsDistro(U8 *_out="C:/Tmp/GlassSea.ISO.C")
   DelTree("/Distro");
   Cd("C:/Home");
   res=FileFind(out);
+//TempleOS keeps the FAT block it changed last in memory. Whoever copies the
+//ISO out of a running VM reads the disk itself, so write that block out.
+  dv=Let2Drv(*out);
+  if (dv->fs_type==FSt_FAT32 && Bt(&dv->fat_blk_dirty,0)) {
+    BlkWrite(dv,dv->cur_fat_blk,dv->fat1+dv->cur_fat_blk_num,1);
+    if (dv->fat2!=dv->fat1)
+      BlkWrite(dv,dv->cur_fat_blk,dv->fat2+dv->cur_fat_blk_num,1);
+    LBtr(&dv->fat_blk_dirty,0);
+  }
   Free(out);
   return res;
 }

@@ -291,6 +291,24 @@ I64 GsKFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,
   return 0;
 }
 
+Bool GsKIsTree(CDrv *dv,CGsKPtr *p)
+{//Is there a directory at p with the hash p says? Its header says so: a
+//check that a pointer kept outside the log, in the boot record, has not
+//been left behind by the objects moving.
+  CGsKHdr *hdr=MAlloc(BLK_SIZE);
+  U8 sum[32];
+  Bool res=FALSE;
+  if (0<p->addr<dv->size-1) {
+    BlkRead(dv,hdr,dv->drv_offset+p->addr,1);
+    GsKSha256(hdr,64,sum);
+    res=!MemCmp(hdr->magic,"GSOBJECT",8) && hdr->type==GSK_TREE &&
+	  hdr->size==p->size && !MemCmp(hdr->hash,p->hash,32) &&
+	  !MemCmp(sum,hdr->hdr_check,32);
+  }
+  Free(hdr);
+  return res;
+}
+
 Bool GsKHeadOk(CGsKHead *h)
 {
   U8 sum[32];
@@ -329,14 +347,14 @@ I64 GsKBootRoot(CDrv *dv,CGsKHead *head)
       GsKSha256(rec,480,rec->check);
       BlkWrite(dv,rec,dv->drv_offset+3,1);
       BlkRead(dv,tbl,dv->drv_offset+4,1);
-      if (tbl[0]=='GSKT' && tbl[1]&0xFFFF==1 && rec->once_root.addr) {
+      if (tbl[0]=='GSKT' && tbl[1]&0xFFFF==1 && GsKIsTree(dv,&rec->once_root)) {
 	res=rec->once_root.addr;	//This boot is not judged: pending stays
 	gs_boot_fallback=4;
       }
     }
     if (gs_boot_fallback!=4) {
-      if (rec->pending && rec->good_root.addr &&
-	    MemCmp(rec->good_root.hash,head->root.hash,32)) {
+      if (rec->pending && MemCmp(rec->good_root.hash,head->root.hash,32) &&
+	    GsKIsTree(dv,&rec->good_root)) {
 	res=rec->good_root.addr;
 	gs_boot_fallback=2;
       } else {

@@ -60,6 +60,7 @@ new VM. Details: [docs/BUILDING.md](docs/BUILDING.md).
 | --- | --- |
 | [docs/USING.md](docs/USING.md) | Installing, snapshots, diff, rollback, rebuilding the kernel, reclaiming space |
 | [docs/RECOVERY.md](docs/RECOVERY.md) | What happens when a change breaks the boot, and what is not covered |
+| [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md) | How file systems fail, what GlassSea does about each, and what it does not cover |
 | [docs/BUILDING.md](docs/BUILDING.md) | Building the disc, the VMs, QEMU on Windows |
 | [docs/TOOLS.md](docs/TOOLS.md) | `vm.py`, `redsea.py`, `glasssea.py`, `kpatch.py` |
 | [docs/INTERNALS.md](docs/INTERNALS.md) | The kernel patch, the driver, the boot code, what each source file does |

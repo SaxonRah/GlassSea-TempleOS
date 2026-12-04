@@ -142,8 +142,13 @@ def healthy(what):
 
 
 def booted_good(what, fresh=True):
-    """The boot finished. fresh: and nothing has been written since."""
-    pending, good, head, kstate = state()
+    """The boot finished. fresh: and nothing has been written since. TempleOS's prompt is there
+    a little before start-up has reached its last line, where the boot is recorded, so wait."""
+    for _ in range(30):
+        pending, good, head, kstate = state()
+        if not (pending or kstate or (fresh and good != head)):
+            break
+        time.sleep(3)
     if pending or kstate or (fresh and good != head):
         fail(f"{what}: the system is not recorded as having booted")
     return healthy(what)
@@ -214,6 +219,40 @@ def boot_once():
         fail("a once-only boot that hung was taken for a failed kernel install")
     print('11. GsBootOnce("failed kernel"), the snapshot whose kernel hangs: that boot hung, and the')
     print("    next was the current system, unchanged")
+
+
+def power_cuts(count=4):
+    """Reset the machine, without warning, while it is writing to and compacting the drive it runs from."""
+    rnd = random.Random(count)
+    work = ('U0 GsPc() {I64 i;U8 n[64],*b=MAlloc(200000);DirMk("C:/Pc");while (TRUE) {for (i=0;i<25;i++) '
+            '{StrPrint(n,"C:/Pc/F%d.BIN",RandU16%20);FileWrite(n,b,RandU16*3);} GsSnap(GsVol(\'C\'),"pc");'
+            'Del("C:/Pc/F1*");if (RandU16&1) GsCompactDrv(\'C\',4);}} GsPc;\\n')
+    states = 0
+    for cut in range(count):
+        before = on_disk()
+        for attempt in range(3):                      # until the head on disk moves: it is running
+            tool("vm.py", "type", work)
+            for _ in range(10):
+                time.sleep(3)
+                if on_disk() != before:
+                    break
+            else:
+                continue
+            break
+        else:
+            fail("the power-cut workload did not start")
+        time.sleep(rnd.uniform(2, 25))
+        if on_disk() != before:
+            states += 1
+        q = vm.Qmp()
+        q.cmd("system_reset")
+        del q
+        time.sleep(1)
+        tool("vm.py", "boot", "--drive", "C")
+        booted_good(f"after power cut {cut + 1}")
+    guest("if (!GsCheck(GsVol('C'))) @DONE@", "GsCheck does not find the volume healthy after the power cuts", 600)
+    print(f"12. reset the machine {count} times while it was writing to and compacting the drive it runs from:")
+    print("    every time it booted again, and the volume was whole")
 
 
 def recovery():
@@ -315,6 +354,7 @@ def main():
     ap.add_argument("--layout", choices=["rescue", "only"], default="rescue")
     ap.add_argument("--quick", action="store_true", help="leave out the recovery tests")
     ap.add_argument("--recovery-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--cuts-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--iso", default=vm.DISC)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds to wait for the installer")
@@ -328,10 +368,15 @@ def main():
         tool("vm.py", "stop")
         time.sleep(2)
 
+    if args.cuts_only:
+        tool("vm.py", "boot", "--drive", "C", *head)
+        power_cuts()
+        return print("PASS")
     if args.recovery_only:                                # for working on the tests: C is installed already
         tool("vm.py", "boot", "--drive", "C", *head)
         recovery()
         boot_once()
+        power_cuts()
         return print("PASS")
     print(f"-- layout: {'GlassSea on C, rescue system on D' if args.layout == 'rescue' else 'GlassSea only'}")
     tool("vm.py", "install", "--force", *head)
@@ -384,10 +429,11 @@ def main():
         if not args.quick:
             recovery()
             boot_once()
+            power_cuts()
         tool("vm.py", "boot", "--drive", "D")
         guest("if (blkdev.boot_drv_let=='D' && Let2Drv(':')->fs_type==FSt_FAT32 && GsVol('C')) @DONE@",
               "the rescue system did not boot, or cannot see the GlassSea drive")
-        print(("5." if args.quick else "12.") + " the rescue system on D boots and can read and write the GlassSea drive")
+        print(("5." if args.quick else "13.") + " the rescue system on D boots and can read and write the GlassSea drive")
     else:
         names = tool("glasssea.py", "ls", path).stdout.decode(errors="replace")
         for want in ("Kernel.BIN.C", "StartOS.HC.Z", "GlassSea/", "Adam/", "Home/"):

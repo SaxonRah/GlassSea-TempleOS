@@ -214,15 +214,37 @@ them.
 
 ## Reclaiming space
 
-A GlassSea volume only grows until it is compacted. Compaction copies
-everything still reachable to the free end of the log and then releases the
-old copies with one write, so it is safe to interrupt.
+A GlassSea volume only grows until it is compacted. Compaction moves what
+is still reachable and lets go of the rest. It is safe to interrupt, by a
+reset or a power cut, at any moment.
 
     GsCompactDrv('C');        // keep every snapshot; drop what nothing refers to
     GsCompactDrv('C',5);      // also forget all but the newest 5 snapshots
 
 How much comes back depends on history: a snapshot keeps its files alive.
 The states the boot fall-back needs are always kept.
+
+### When the drive is full
+
+Deleting a file does not free its space: the file is still in every snapshot
+that had it, and even with no snapshots its blocks only come back when the
+drive is compacted. So "full" is dealt with in this order:
+
+1. Delete what you do not need.
+2. `GsCompactDrv('C',5);` with as small a number of snapshots as you can
+   live with.
+
+To make sure that always works, ordinary writes stop when an eighth of the
+drive is still free. That eighth is what deleting and compacting work in; a
+drive that fills to the last block could do neither. `GsFree(GsVol('C'))>>1`
+is the free space in KB, and `GsReserve(GsVol('C'))>>1` the part of it that
+is kept back.
+
+When there is room, compaction copies everything in one go. When there is
+not, it works through the drive in parts, oldest first, which takes longer
+and reclaims the same. One thing can stop it: a single file bigger than the
+free space. With the eighth kept free, that takes a file larger than a
+sixteenth of the drive; delete it, or the snapshots that hold it, first.
 
 ## More GlassSea drives
 
@@ -243,6 +265,13 @@ The file must be contiguous, which on a FAT32 drive means a name ending in
 
 ## Things to know
 
+- A file cannot be written where a directory is, or a directory made where a
+  file is; delete what is there first.
+- Every write of a file writes its directory again, so a directory with
+  thousands of files makes each write in it slower and uses space faster.
+  `GsBegin`/`GsEnd` around many writes avoids that.
+- Any number of tasks can use a GlassSea drive, and the GlassSea commands,
+  at the same time.
 - Files are written whole. Opening one for block writes (`FOpen` with `"w"`)
   is refused; block reads work.
 - File names are limited to 37 characters, as on RedSea.
