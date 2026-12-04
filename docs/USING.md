@@ -181,16 +181,16 @@ Edit the sources in `C:/Kernel` and run:
 
     GsKernel;
 
-That is `BootHDIns` for a GlassSea drive. It compiles the kernel, installs
-it, and answers the build's questions about drives and ports as they were
-answered when TempleOS was installed (the answers are in
+That is `BootHDIns` with the build's questions about drives and ports
+answered as they were when TempleOS was installed (the answers are in
 `C:/GlassSea/KCfg.TXT`). Reboot to run the new kernel. If it does not start,
 the next boot loads the one that was running before
 ([RECOVERY.md](RECOVERY.md)).
 
-To answer the questions yourself, use `GsKernelIns('C');`. Do not use plain
-`BootHDIns('C')` on a GlassSea drive: it installs TempleOS's own boot code,
-which cannot fall back.
+To answer the questions yourself, use `BootHDIns('C');` as on any TempleOS.
+On a GlassSea drive it finishes by putting GlassSea's boot code back, so the
+kernel it installs is protected in the same way. (`GsKernelIns('C');` is the
+same thing and says whether that worked.)
 
 The compiler and everything under `C:/Adam` are not part of the kernel
 binary; they are compiled at every boot, so editing them needs no build step.

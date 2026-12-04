@@ -4,10 +4,11 @@
 //TempleOS compiles most of itself from source files on the boot drive, so
 //to boot from a GlassSea partition the kernel has to read one before any
 //loadable code exists. This file is that reader, and nothing more: find,
-//read, list. It trusts object headers and does not check content hashes.
-//Writing, snapshots, batches and verification come from GlassSea.HC and
-//GsDrv.HC, which replace these functions (through the fp_gs_ hooks) when
-//they load.
+//read, list. Every object it reads is checked against its hash, so a file
+//damaged on the disk is not loaded: the boot stops, and the one after falls
+//back as it does for any boot that fails. Writing, snapshots and batches
+//come from GlassSea.HC and GsDrv.HC, which replace these functions (through
+//the fp_gs_ hooks) when they load.
 //
 //Names here are kept apart from the library's (GsK, CGsK) so both can be
 //loaded at once.
@@ -144,21 +145,66 @@ U0 GsKSha256(U8 *data,I64 size,U8 *out)
 }
 
 
+//Directories that have been checked, so that walking a path does not hash
+//the same ones again for every file. Nothing changes on the drive while
+//this reader serves it, and it serves one drive: the one booted from.
+#define GSK_OK_CNT	64
+I64 gsk_ok[GSK_OK_CNT],gsk_ok_num=0;
+
+Bool GsKObjOk(I64 addr,CGsKHdr *hdr,U8 *buf)
+{//Do the header and the contents match their hashes? A directory is
+//hashed with the addresses in it set to zero: FORMAT.md section 6.
+  CGsKEntry *e;
+  U8 sum[32],*tmp;
+  I64 i;
+  if (hdr->type==GSK_TREE)
+    for (i=0;i<GSK_OK_CNT;i++)
+      if (gsk_ok[i]==addr)
+	return TRUE;
+  GsKSha256(hdr,64,sum);
+  if (MemCmp(sum,hdr->hdr_check,32))
+    return FALSE;
+  if (hdr->type==GSK_TREE) {
+    tmp=MAlloc(hdr->size+1);
+    MemCpy(tmp,buf,hdr->size);
+    e=tmp;
+    for (i=0;i<hdr->size/sizeof(CGsKEntry);i++)
+      e[i].addr=0;
+    GsKSha256(tmp,hdr->size,sum);
+    Free(tmp);
+  } else
+    GsKSha256(buf,hdr->size,sum);
+  if (MemCmp(sum,hdr->hash,32))
+    return FALSE;
+  if (hdr->type==GSK_TREE)
+    gsk_ok[gsk_ok_num++%GSK_OK_CNT]=addr;
+  return TRUE;
+}
+
 U8 *GsKObj(CDrv *dv,I64 addr,I64 type,I64 *_size=NULL)
 {//Payload of the object whose header is at addr (counted from the volume
-//start), MAlloced and zero terminated. NULL if it is not such an object.
+//start), MAlloced and zero terminated. NULL if it is not such an object,
+//or does not match its hash.
   CGsKHdr *hdr=MAlloc(BLK_SIZE);
   U8 *buf=NULL;
   I64 blks;
-  BlkRead(dv,hdr,dv->drv_offset+addr,1);
-  if (!MemCmp(hdr->magic,"GSOBJECT",8) && hdr->type==type) {
+  if (0<addr<dv->size) {
+    BlkRead(dv,hdr,dv->drv_offset+addr,1);
     blks=(hdr->size+BLK_SIZE-1)>>BLK_SIZE_BITS;
-    buf=MAlloc(blks<<BLK_SIZE_BITS+1);
-    if (blks)
-      BlkRead(dv,buf,dv->drv_offset+addr+1,blks);
-    buf[hdr->size]=0;
-    if (_size)
-      *_size=hdr->size;
+    if (!MemCmp(hdr->magic,"GSOBJECT",8) && hdr->type==type &&
+	  0<=hdr->size && addr+blks<dv->size) {
+      buf=MAlloc(blks<<BLK_SIZE_BITS+1);
+      if (blks)
+	BlkRead(dv,buf,dv->drv_offset+addr+1,blks);
+      buf[hdr->size]=0;
+      if (_size)
+	*_size=hdr->size;
+      if (!GsKObjOk(addr,hdr,buf)) {
+	"GlassSea: the object at block %d does not match its hash.\n",addr;
+	Free(buf);
+	buf=NULL;
+      }
+    }
   }
   Free(hdr);
   return buf;
