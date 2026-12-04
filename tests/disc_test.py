@@ -40,6 +40,9 @@ Recovery tests (rescue layout, unless --quick):
  12. Reset the machine while it writes to and compacts the drive it runs
      from. It must boot each time, with the volume whole.
  13. Boot the rescue system on D and check it can use the GlassSea drive.
+ 14. From the rescue system, overwrite every copy of drive C's head, so
+     that it does not mount; GsRecoverDrv must rebuild the same head from
+     the log, and C must boot again.
 """
 import argparse, functools, os, random, struct, subprocess, sys, time
 
@@ -400,6 +403,25 @@ def bad_disk():
     print("   and the boot after came up in the last state that booted")
 
 
+def lost_head(head):
+    """From the rescue system: overwrite every copy of C's head, rebuild it with GsRecoverDrv,
+    and boot C again."""
+    before = on_disk()
+    guest_d("U0 GsT5() {CDrv *dv=Let2Drv('C');U8 *z=CAlloc(512);GsUnmount('C');"
+            "BlkWrite(dv,z,dv->drv_offset+1,1);BlkWrite(dv,z,dv->drv_offset+2,1);BlkWrite(dv,z,dv->drv_offset+8,1);"
+            'if (!GsIsVolume(dv) || GsOpenDrv(dv)) return;'                  # it must not mount now
+            'if (GsRecoverDrv(\'C\') && GsVol(\'C\') && FileFind("C:/StartOS.HC.Z")) @DONE@} GsT5;',
+            "GsRecoverDrv did not rebuild the head of drive C", 900)
+    seq, tail, root = on_disk()
+    if (tail, root) != before[1:] or seq <= before[0]:
+        fail(f"the head GsRecoverDrv wrote is not the one that was wiped: {before} -> {(seq, tail, root)}")
+    healthy("after GsRecoverDrv")
+    tool("vm.py", "boot", "--drive", "C")
+    booted_good("after GsRecoverDrv", fresh=False)
+    print("14. from the rescue system, wiped every copy of drive C's head: the drive would not mount;")
+    print("    GsRecoverDrv rebuilt the same head from the log, and C boots again")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--layout", choices=["rescue", "only"], default="rescue")
@@ -487,6 +509,8 @@ def main():
         guest("if (blkdev.boot_drv_let=='D' && Let2Drv(':')->fs_type==FSt_FAT32 && GsVol('C')) @DONE@",
               "the rescue system did not boot, or cannot see the GlassSea drive")
         print(("5." if args.quick else "13.") + " the rescue system on D boots and can read and write the GlassSea drive")
+        if not args.quick:
+            lost_head(head)
     else:
         names = tool("glasssea.py", "ls", path).stdout.decode(errors="replace")
         for want in ("Kernel.BIN.C", "StartOS.HC.Z", "GlassSea/", "Adam/", "Home/"):

@@ -257,6 +257,11 @@ def part_write(args, run_id, work):
                (v.root[1:], v.commit[1:]))
         expect(f"{what}: snapshots", [c["name"] for c in kv.commits()], ["guest", "second", "first"])
         kv.f.close()
+    expect("GsRecover rebuilds the head it was robbed of: a volume rolled back and written to; one compacted with its "
+           "log gone round the end; one made on the host; a backup; and one with its boot block gone too",
+           fact.get("RECOVER"), "1 1 1 1 1")
+    lost = pull("GsR.BIN.C", work)                        # the last of those, as the guest left it
+    expect("the volume GsRecover rebuilt passes glasssea.py check", tool("glasssea.py", "check", lost, check=False).returncode, 0)
     r = tool("glasssea.py", "backup", h, k, check=False)                # the host tool agrees there is nothing to add
     expect("glasssea.py backup onto the guest's copy", "already up to date" in text(r), True)
     if len(FAILS) == before:
@@ -453,7 +458,7 @@ def main():
                       "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
         with open(os.path.join(tree, *rel.split("/")), "wb") as f:
             f.write(data)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC", "GsRecover.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTFlush.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC", "GsSTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

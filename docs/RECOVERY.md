@@ -72,6 +72,25 @@ Use it when GlassSea itself cannot boot at all, for example after both the
 current and the previous kernel were replaced by broken ones. On the host,
 `glasssea.py` can do the same to a disk image ([TOOLS.md](TOOLS.md)).
 
+### If drive C will not mount
+
+Everything on a volume is found from its head, which is kept three times at
+the start of the partition. If all three copies are lost (something else
+wrote over the start of the partition, say) the drive does not mount and
+`GsVol('C')` is NULL, but the files and snapshots are still in the log. From
+the rescue system, or booted from the install disc:
+
+    GsRecoverDrv('C');
+
+reads the whole partition, rebuilds the head, attaches the drive and checks
+it. It takes about as long as reading the partition. It gives back the
+state of the last finished write. If it does not, `GsRecoverDrv('C',,TRUE);`
+lists every root directory it found, newest first by `seq`, and
+`GsRecoverDrv('C',"3f9a12");` uses the one whose hash starts that way.
+([FORMAT.md](FORMAT.md), section 9, has the rules.) If the boot block was
+lost too, C needs its kernel put back before it boots: `GsKernelIns('C');`.
+For a volume file: `GsRecover("D:/Home/Vol.BIN.C");`.
+
 ## Looking for when it broke
 
 When a change lets start-up finish but something is wrong, there is nothing

@@ -38,7 +38,8 @@ of reach. ext keeps backup superblocks for that reason.
 **GlassSea.** The head is that block. It is kept three times: the two slots
 that take turns, and a spare in a different part of the disk, so that one
 bad patch does not take all of them. If all three are lost anyway, even
-with the boot block, `glasssea.py recover` rebuilds the head by reading the
+with the boot block, `GsRecoverDrv` (or `glasssea.py recover` on another
+computer) rebuilds the head by reading the
 log from end to end ([FORMAT.md](FORMAT.md), section 9). What a rollback,
 compaction or policy change did to the head is written in the log for it.
 
@@ -51,6 +52,11 @@ compaction or policy change did to the head is written in the log for it.
   wrote during the tests, among them one compacted many times with its log
   gone round the end; and TempleOS mounting a volume whose two slots are
   noise.
+- `tests/guest_test.py`, write part: `GsRecover` on five volumes with
+  their heads wiped, one of them without its boot block, must write the
+  head that was wiped. `tests/disc_test.py`, step 14: the same for the
+  drive an installed system boots from, done from the rescue system, after
+  which it must boot.
 - `tests/torture_test.py`: at each of its 40 random stops the head copies
   are wiped as well, and `recover` must still produce a volume that passes
   `check`. (Stopped between a write's objects and its head, that can be the

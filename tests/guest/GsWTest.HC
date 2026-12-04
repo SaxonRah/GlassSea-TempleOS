@@ -14,6 +14,40 @@ U0 GwReport(U8 *label,CGsVol *v)
   gw_o+=StrLen(StrPrint(gw_o,"%s %d %d %s\n",label,v->seq,v->tail,Sha256Hex(v->root.hash,hex)));
 }
 
+I64 GwRecover(U8 *name,I64 wipe)
+{//Copy a volume, wipe every copy of its head (and with wipe 16, its boot
+//block and all), and have GsRecover() rebuild it: 1 if the head is the one
+//that was wiped.
+  U8 *src=MStrPrint(GS_SCRATCH "/%s",name),*zero=CAlloc(512);
+  CGsVol *a,*b;
+  CFile *f;
+  I64 i,res=0;
+  Copy(src,GS_SCRATCH "/GsR.BIN.C");
+  if (f=FOpen(GS_SCRATCH "/GsR.BIN.C","wc+")) {
+    for (i=0;i<16;i++)
+      if (i<wipe || i==1 || i==2 || i==8)
+	FBlkWrite(f,zero,i,1);
+    FClose(f);
+  }
+  Silent;
+  i=GsRecover(GS_SCRATCH "/GsR.BIN.C");
+  Silent(OFF);
+  if (i) {
+    a=GsOpen(src);
+    b=GsOpen(GS_SCRATCH "/GsR.BIN.C");
+    if (a && b)
+      res=!MemCmp(&a->root,&b->root,sizeof(CGsPtr)) &&
+	    !MemCmp(&a->commit,&b->commit,sizeof(CGsPtr)) &&
+	    a->policy==b->policy && a->tail==b->tail && a->wrap==b->wrap &&
+	    b->seq>a->seq;
+    GsClose(a);
+    GsClose(b);
+  }
+  Free(src);
+  Free(zero);
+  return res;
+}
+
 U0 GwBackup(CGsVol *v)
 {//GsBackup(): onto an empty volume, again, onto a volume that is something
 //else, and from the copy onto another empty volume (the restore).
@@ -170,6 +204,9 @@ U0 GwTestMain()
 }
 
 GwTestMain;
+gw_o+=StrLen(StrPrint(gw_o,"RECOVER %d %d %d %d %d\n",GwRecover("GsW.BIN.C",0),
+      GwRecover("GsC.BIN.C",0),GwRecover("GsH.BIN.C",0),
+      GwRecover("GsK.BIN.C",0),GwRecover("GsW.BIN.C",16)));
 gw_o+=StrLen(StrPrint(gw_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsWOut.TXT",gw_out,StrLen(gw_out));
 GsTFlush;	//The host reads the disk, not TempleOS's cache

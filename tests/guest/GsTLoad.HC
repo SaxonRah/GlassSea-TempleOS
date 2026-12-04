@@ -7,3 +7,4 @@
 #include "T:/GsDrv"
 #include "T:/GsBrowse"
 #endif
+#include "T:/GsRecover"

@@ -16,6 +16,7 @@ Cd(__DIR__);;
 #include "GsDrv"
 #include "GsBrowse"
 #endif
+#include "GsRecover"
 
 Cd(gs_load_dir);;
 Free(gs_load_dir);

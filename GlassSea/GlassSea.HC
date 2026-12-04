@@ -225,8 +225,8 @@ Bool GsOpenHead(CGsVol *v,U8 *what)
 	v->slot=2;	//The next write goes to slot A
       }
       if (!best)
-	"GlassSea: every copy of the head is damaged.  On another computer,\n"
-	      "\"glasssea.py recover\" rebuilds it from the log.\n";
+	"GlassSea: every copy of the head is damaged.  GsRecoverDrv(), or\n"
+	      "GsRecover() for a volume file, rebuilds it from the log.\n";
       else {
 	v->seq=best->seq;
 	v->tail=best->tail;

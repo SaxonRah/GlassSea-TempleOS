@@ -25,7 +25,7 @@ the repository's copy of the library first, so it tests your checkout.
 | Part | What it checks |
 | --- | --- |
 | read | The guest reads a volume made on the host and must report the same hashes and files; `GsCheck` on that volume and on three copies damaged in different ways must count what `glasssea.py check` counts; a copy with both head slots overwritten must mount from the spare |
-| write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check`, then wipes the head copies and runs `glasssea.py recover`, which must rebuild the same head (this is done for every volume pulled out in the parts below too); `GsBackup` onto an empty volume, again, onto a volume holding something else, and from the copy onto a third volume, with the copies compared with the original by hash |
+| write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check`, then wipes the head copies and runs `glasssea.py recover`, which must rebuild the same head (this is done for every volume pulled out in the parts below too); `GsBackup` onto an empty volume, again, onto a volume holding something else, and from the copy onto a third volume, with the copies compared with the original by hash; `GsRecover` on copies of these volumes with their heads wiped, which must write the head that was wiped |
 | drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on; writes files block by block with `FOpen`, `FBlkWrite` and `FClose`; reads snapshots through `/.snap` and is refused writes there; `GsDiffFile`; `GsHist` against `glasssea.py hist`; that `GsBrowse` runs |
 | partition | The guest uses a GlassSea partition, and the host checks the partition itself |
 | stress (`--stress`) | Limits on names and sizes, a file against a directory of the same name, 1500 files in one directory, deep directories, a 6 MB file, four tasks writing while a fifth takes snapshots, 300 snapshots of one file, and a 3 MB volume filled, emptied and compacted eight times |
@@ -85,8 +85,11 @@ the installed system:
    warning, while it writes to and compacts the drive it runs from. It must
    boot each time and the volume must be whole.
 9. The rescue system boots and can use the GlassSea drive.
+10. **A lost head.** From the rescue system every copy of drive C's head is
+    overwritten, so C no longer mounts. `GsRecoverDrv('C')` must write the
+    same head again, and C must boot.
 
-`--quick` leaves out 3 to 8. The "GlassSea only" layout has no FAT32 drive
+`--quick` leaves out 3 to 8 and 10. The "GlassSea only" layout has no FAT32 drive
 for the guest tests' result files, so it is checked by booting it and
 inspecting the volume from the host.
 
