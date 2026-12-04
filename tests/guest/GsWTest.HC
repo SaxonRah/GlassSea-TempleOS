@@ -48,6 +48,35 @@ I64 GwRecover(U8 *name,I64 wipe)
   return res;
 }
 
+U0 GwRepair(CGsVol *v,CGsVol *k)
+{//Damage three objects of v (a file's contents, a directory, a file's
+//header) and have GsRepair() put them back from the copy k.
+  CGsEntry e;
+  U8 *blk=MAlloc(512);
+  I64 lost,errs;
+  if (GsFind(v,"/Sub/Deep/Big.BIN",&e)) {
+    GsBlkRead(v,blk,e.addr+3,1);
+    blk[100]^=0x5A;
+    GsBlkWrite(v,blk,e.addr+3,1);
+  }
+  if (GsFind(v,"/Sub",&e)) {
+    GsBlkRead(v,blk,e.addr+1,1);
+    blk[64]^=0x5A;
+    GsBlkWrite(v,blk,e.addr+1,1);
+  }
+  if (GsFind(v,"/Hello.HC",&e)) {
+    MemSet(blk,0,512);
+    GsBlkWrite(v,blk,e.addr,1);
+  }
+  Silent;
+  errs=GsCheck(v);
+  lost=GsRepair(v,k);
+  errs=10*(errs>0)+GsCheck(v);	//10: damaged before, and nothing wrong after
+  Silent(OFF);
+  gw_o+=StrLen(StrPrint(gw_o,"REPAIR %d %d %d\n",lost,gs_rp_done,errs));
+  Free(blk);
+}
+
 U0 GwBackup(CGsVol *v)
 {//GsBackup(): onto an empty volume, again, onto a volume that is something
 //else, and from the copy onto another empty volume (the restore).
@@ -65,6 +94,7 @@ U0 GwBackup(CGsVol *v)
       d=GsBackup(k,k2);
       GsClose(k2);
     }
+    GwRepair(v,k);
     GsClose(k);
   }
   gw_o+=StrLen(StrPrint(gw_o,"BACKUP %d %d %d %d\n",a,b,c,d));

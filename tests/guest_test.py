@@ -253,6 +253,8 @@ def part_write(args, run_id, work):
     expect("no guest file in the earlier snapshot", cat(h, "Guest.TXT", "second"), None)
     expect("GsBackup: onto an empty volume; again, writing nothing; refused onto a volume that is something else; "
            "from the copy onto another empty volume", fact.get("BACKUP"), "1 1 0 1")
+    expect("GsRepair: a file's contents, a directory and a lost header put back from the backup, none lost, "
+           "and GsCheck finds damage before and none after", fact.get("REPAIR"), "0 3 10")
     v = gs.Volume(h)
     v.f.close()
     for name, what in (("GsK.BIN.C", "the backup"), ("GsK2.BIN.C", "the backup's backup")):
@@ -464,7 +466,7 @@ def main():
                       "Sub/Deep/Big.BIN": bytes((i * 13) & 0xFF for i in range(70000))}.items():
         with open(os.path.join(tree, *rel.split("/")), "wb") as f:
             f.write(data)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC", "GsRecover.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC", "GsRecover.HC", "GsRepair.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTFlush.HC", "GsTest.HC", "GsWTest.HC", "GsDTest.HC", "GsPTest.HC", "GsSTest.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

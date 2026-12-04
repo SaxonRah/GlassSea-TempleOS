@@ -298,6 +298,22 @@ copied, and a run with nothing new writes nothing.
 - The copy can be a volume file instead of a partition:
   `GsBackup(GsVol('C'),GsOpen("D:/Home/Copy.BIN.C",TRUE));`.
 
+**By itself.** `GsBackupTo('E');` names E as the backup drive of the drive
+TempleOS booted from and makes a backup. From then on, every time start-up
+has finished, the drive is looked for and brought up to date; you do not
+need `GsDisks` for it. The drive is known by its volume, not its letter. If
+it is not there, the boot says so and carries on. `GsBackupTo(0);` stops it.
+With the "only when you ask" snapshot setting, each such backup that finds
+changed files leaves a snapshot called `backup`.
+
+**Mending.** If `GsCheck` finds damage on C, and E is a backup of it:
+
+    GsRepair(GsVol('C'),GsVol('E'));
+
+puts back every damaged file, directory and snapshot that the backup has,
+where it was, and says which it could not: those written since the last
+backup. Run `GsCheck` again afterwards.
+
 **Getting it back.** A backup in the other direction is the restore. Boot
 the rescue system (or, on a new disk, install from the disc first, and
 restore from its rescue system); then
