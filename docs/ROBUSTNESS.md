@@ -84,11 +84,17 @@ file system passes it on. FAT, ext4 and NTFS do not checksum file contents.
 SHA-256, and the pointer to it carries the same hash. The library checks
 every object it reads; a file that does not match its hash is not returned.
 `GsCheck(GsVol('C'));` verifies the whole drive, and `glasssea.py check`
-does the same from outside.
+does the same from outside. The reader inside the kernel, which serves the
+boot drive until the library has loaded, checks what it reads too: a boot
+does not run a start-up file or compile from a directory that does not match
+its hash. It stops, and the next boot falls back to the last state that
+booted.
 
 **Tested by.** `GsCheck` against three volumes damaged in different ways
 (`tests/guest_test.py`, read part), where it must find what `glasssea.py
-check` finds.
+check` finds. `tests/disc_test.py`, step 9: one bit of the root directory
+of an installed system is changed on the disk; the boot must stop, and the
+boot after must come up in the last state that booted.
 
 ## An update that leaves the system unable to start
 
@@ -140,10 +146,11 @@ changes than its buffer holds: all in the stress part.
   file is damaged; they cannot bring it back. Keep a copy elsewhere.
 - **A disk that lies about what it has written.** The promise about crashes
   rests on writes reaching the disk in the order they were made.
-- **Corruption on the way into memory at boot.** Until the library has
-  loaded, the kernel's small reader serves the boot drive and does not check
-  content hashes. It does check that the directory it is told to boot from
-  is the one the boot record describes.
+- **A damaged kernel binary.** Everything else read at boot is checked
+  against its hash, by the kernel's reader until the library has loaded and
+  by the library after. The kernel binary is loaded before either, by 420
+  bytes of boot code. If it is damaged enough not to start, the next boot
+  loads the last good kernel.
 - **A file bigger than the free space,** which compaction cannot move
   ([USING.md](USING.md), "When the drive is full").
 - **Wear.** Rewriting a directory for every file written in it is a lot of

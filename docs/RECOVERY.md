@@ -54,8 +54,9 @@ Without one, `GsLog(GsVol('C'));` lists what there is; with the default
 setting every good boot that changed something left a snapshot called
 `booted`, and `"~N"` picks the Nth snapshot back.
 
-This protection needs the kernel to have been installed with `GsKernel` or
-`GsKernelIns` ([USING.md](USING.md)).
+It does not matter how the kernel was installed: `GsKernel`, or TempleOS's
+own `BootHDIns`, which on a GlassSea drive ends by putting GlassSea's boot
+code back ([USING.md](USING.md)).
 
 ## 3. The rescue system
 
@@ -88,16 +89,22 @@ good snapshot is then the list of suspects.
   as a failed one, so the next boot falls back. Anything changed since the
   last good boot is in the `failed boot` snapshot, from where it can be
   brought back.
-- **More than one kernel back.** The boot code remembers one good kernel.
-  Older kernels are still in older snapshots as `/Kernel.BIN.C`, and can be
-  restored from the rescue system.
+- **Falling back more than one kernel, by itself.** The boot code remembers
+  one good kernel and goes back to that one unasked. Older kernels are in
+  older snapshots as `/Kernel.BIN.C`: `GsBootOnce("name");` boots a snapshot
+  with its own kernel ("Looking for when it broke", above), and the rescue
+  system can put one back.
 - **Code already in memory.** A rollback changes files. What is loaded stays
   loaded until you reboot.
-- **A kernel installed with plain `BootHDIns`.** That replaces GlassSea's boot
-  code with TempleOS's. The next successful boot reinstalls it, but that one
-  boot is unprotected.
 - **Disk failure.** Every object is hashed, so `GsCheck(GsVol('C'));` (or
   `glasssea.py check` from the host) finds damage, but there is one copy of
   each object.
-- Until the driver has loaded during a boot, the boot drive is read-only and
-  content hashes are not checked.
+- **Damage to something every state shares.** The kernel checks each file
+  and directory it reads at boot against its hash, and stops rather than
+  run one that does not match; the next boot then falls back like any other
+  failed boot. That helps when the damage is in what changed since the last
+  good boot. A damaged file that the last good state has too, the compiler
+  for one, stops that boot as well, and it takes the rescue system to put
+  the file back. The kernel binary itself is loaded by the boot code, which
+  has no room to check it.
+- Until the driver has loaded during a boot, the boot drive is read-only.

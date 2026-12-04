@@ -26,14 +26,20 @@ Recovery tests (rescue layout, unless --quick):
      and reboot.
   7. Change the kernel source, rebuild it with GsKernel, reboot: the new
      kernel must be running.
-  8. Take a snapshot, change the kernel source so the kernel hangs, rebuild,
-     reboot: it hangs. Reboot again: the boot code must load the previous
-     kernel, the report must name the changed source file, and GsRestore
-     must bring that file back from the snapshot.
-  9. (numbered 10 and 11 in the output) GsBootOnce: boot the first snapshot
-     once, read-only, with its own kernel, then the current system again;
-     then the same with the snapshot whose kernel hangs.
- 12. Boot the rescue system on D and check it can use the GlassSea drive.
+  8. Take a snapshot, change the kernel source so the kernel hangs, install
+     it with TempleOS's own BootHDIns, reboot: it hangs. Reboot again: the
+     boot code must load the previous kernel, the report must name the
+     changed source file, and GsRestore must bring that file back from the
+     snapshot.
+  9. Change one bit of the root directory on the disk and reboot: the
+     kernel must refuse to boot from it. Reboot again: the last state that
+     booted must come up.
+ 10. GsBootOnce: boot the first snapshot once, read-only, with its own
+     kernel, then the current system again;
+ 11. then the same with the snapshot whose kernel hangs.
+ 12. Reset the machine while it writes to and compacts the drive it runs
+     from. It must boot each time, with the volume whole.
+ 13. Boot the rescue system on D and check it can use the GlassSea drive.
 """
 import argparse, functools, os, random, struct, subprocess, sys, time
 
@@ -311,7 +317,9 @@ def recovery():
 
     guest('U0 GsT2() {U8 *ks=FileRead("C:/Kernel/KMain.HC.Z"),*kp=StrFind("adam_task=Fs;",ks),*kn;'
           'GsSnap(GsVol(\'C\'),"before I break it","about to make KMain hang");*kp=0;kn=MStrPrint("%swhile (TRUE);a%s",ks,kp+1);'
-          'FileWrite("C:/Kernel/KMain.HC.Z",kn,StrLen(kn));if (GsKernel) @DONE@} GsT2;',
+          'FileWrite("C:/Kernel/KMain.HC.Z",kn,StrLen(kn));'
+          # Installed with TempleOS's own BootHDIns this time, not GsKernel: it must be protected all the same.
+          'kn=FileRead("::/GlassSea/KCfg.TXT");In("%s",kn);BootHDIns(\'C\');@DONE@} GsT2;',
           "rebuilding the broken kernel did not finish", 300)
     q = vm.Qmp()
     reset_and_pick_c(q)
@@ -340,13 +348,56 @@ def recovery():
         fail("GsRestore did not bring back the source file from the snapshot")
     healthy("after GsRestore")
     guest("if (!GsCheck(GsVol('C'))) @DONE@", "GsCheck does not find the volume healthy after the recovery tests", 600)
-    print("8. made the kernel hang at start-up and rebuilt it: the next boot hung, the one after")
+    print("8. made the kernel hang at start-up and installed it with plain BootHDIns: the next boot hung, the one after")
     print('   loaded the previous kernel; the broken state is kept as snapshot "failed kernel".')
     print("   TempleOS showed this report:")
     for line in report.strip().splitlines():
         print("     " + line)
     print('   GsRestore brought KMain.HC back from the snapshot taken before the change;')
     print('   GsCheck inside TempleOS finds the volume healthy after all of the above')
+
+
+def bad_disk():
+    """The disk returns a directory that is not what was written. Without a check in the
+    kernel's reader the boot would carry on with it; with one, the boot stops there and
+    the boot after it uses the last state that booted."""
+    booted_good("before the damaged-disk test", fresh=False)
+    guest_d('U0 GsT3() {CDrv *dv=Let2Drv(\'C\');CGsVol *v=GsVol(\'C\');U8 *b=MAlloc(512);'
+            'FileWrite("C:/Home/GsDmg.TXT","x",1);@DONE@'
+            'BlkRead(dv,b,dv->drv_offset+v->root.addr+1,1);b[56]^=1;'       # a date in the root directory
+            'BlkWrite(dv,b,dv->drv_offset+v->root.addr+1,1);} GsT3;', "the guest did not write to the disk")
+    time.sleep(3)
+    path = volume_c()
+    v = gs.Volume(path)
+    v.f.close()
+    out = tool("glasssea.py", "check", path, check=False).stdout.decode(errors="replace")
+    if f"block {v.root[0]}: contents do not match their hash" not in out:
+        fail(f"the root directory on the disk is not damaged as intended:\n{out}")
+    q = vm.Qmp()
+    reset_and_pick_c(q)
+    time.sleep(45)
+    q.shot(os.path.join(BUILD, "damaged-boot.png"))
+    del q
+    if not state()[0]:
+        fail("the system reported a successful boot from a damaged root directory")
+    tool("vm.py", "boot", "--drive", "C")
+    for _ in range(30):
+        if not state()[0]:
+            break
+        time.sleep(3)
+    else:
+        fail("after the damaged boot, the system is not recorded as having booted")
+    path = volume_c()
+    if "failed boot" not in tool("glasssea.py", "log", path).stdout.decode():
+        fail('no "failed boot" snapshot after the damaged boot')
+    if "GsDmg.TXT" in tool("glasssea.py", "ls", path, "Home").stdout.decode():
+        fail("the system is not running the state from before the damage")
+    blk = v.root[0] + 1                                   # undo the damage, so that the checks after this one hold
+    guest(f"U0 GsT4() {{CDrv *dv=Let2Drv('C');U8 *b=MAlloc(512);BlkRead(dv,b,dv->drv_offset+{blk},1);b[56]^=1;"
+          f"BlkWrite(dv,b,dv->drv_offset+{blk},1);@DONE@}} GsT4;", "the guest did not repair the disk")
+    healthy("after repairing the damage")
+    print("9. changed one bit of the root directory on the disk: the kernel refused to boot from it,")
+    print("   and the boot after came up in the last state that booted")
 
 
 def main():
@@ -375,6 +426,7 @@ def main():
     if args.recovery_only:                                # for working on the tests: C is installed already
         tool("vm.py", "boot", "--drive", "C", *head)
         recovery()
+        bad_disk()
         boot_once()
         power_cuts()
         return print("PASS")
@@ -428,6 +480,7 @@ def main():
         print("4. the guest tests pass on the installed system")
         if not args.quick:
             recovery()
+            bad_disk()
             boot_once()
             power_cuts()
         tool("vm.py", "boot", "--drive", "D")

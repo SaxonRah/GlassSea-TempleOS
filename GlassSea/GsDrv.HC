@@ -648,19 +648,15 @@ public U0 GsBootOk()
   gs_boot_fallback=3;
 }
 
-public Bool GsKernelIns(U8 drv_let)
-{//Rebuild and install the kernel on a GlassSea boot partition. Use this
-//where you would use BootHDIns(): it does the same and then puts the
-//GlassSea boot code back, so that if the new kernel does not start, the
-//next boot goes back to the one running now.
+public Bool GsKernelPost(U8 drv_let)
+{//BootHDIns() has just put a new kernel and TempleOS's own boot code on a
+//GlassSea partition. Put the GlassSea boot code back, so that if the new
+//kernel does not start, the next boot goes back to the one running now.
+//BootHDIns() calls this itself (the GlassSea patch adds the call), so a
+//kernel installed that way is protected like one installed with GsKernel().
   CGsVol *v=GsVol(drv_let);
   CGsKernTbl *t;
-  if (!v || !v->pdv) {
-    "GlassSea: %C is not a GlassSea partition\n",drv_let;
-    return FALSE;
-  }
-  BootHDIns(drv_let);
-  if (!GsBootCodeIns(v))
+  if (!v || !v->pdv || !GsBootCodeIns(v))
     return FALSE;
   GsOnceDrop(v);	//The boot code no longer points at a snapshot's kernel
   t=CAlloc(512);
@@ -669,6 +665,18 @@ public Bool GsKernelIns(U8 drv_let)
   GsKernTblWrite(v,t);
   Free(t);
   return TRUE;
+}
+
+public Bool GsKernelIns(U8 drv_let)
+{//Rebuild and install the kernel on a GlassSea boot partition: BootHDIns(),
+//and a check that the GlassSea boot code is in place after it.
+  CGsVol *v=GsVol(drv_let);
+  if (!v || !v->pdv) {
+    "GlassSea: %C is not a GlassSea partition\n",drv_let;
+    return FALSE;
+  }
+  BootHDIns(drv_let);
+  return GsKernelPost(drv_let);
 }
 
 #define GS_KCFG_FILE	"::/GlassSea/KCfg.TXT"

@@ -34,6 +34,10 @@ match, and stops if anything is not as V5.03 has it.
   `/Kernel/BlkDev/FileSysGlassSea.HC`.
 - `BootMHDIns` (the boot menu installer, in `/Adam`) accepts GlassSea
   partitions.
+- `BootHDIns` (the kernel installer, also in `/Adam`), after writing
+  TempleOS's boot code to a GlassSea partition, calls the driver's
+  `GsKernelPost`, which puts back the boot code that can fall back to the
+  last good kernel.
 
 `build/kpatch/` holds the result after a build, to read or to diff against
 the stock tree (`python redsea.py get TempleOS.ISO / src`).
@@ -42,8 +46,9 @@ the stock tree (`python redsea.py get TempleOS.ISO / src`).
 
 TempleOS compiles most of itself from source files on the boot drive, so the
 kernel has to read GlassSea before any loadable code exists. That is what the
-in-kernel reader is for: it can find and read files, nothing more, and it
-does not check hashes.
+in-kernel reader is for: it can find and read files, nothing more. It checks
+each object against the hash in its header and returns nothing for one that
+does not match.
 
 The pointers are filled in later in the boot, when `GsLoad.HC` loads the
 library and driver into the Adam task. From then on the drive is writable.

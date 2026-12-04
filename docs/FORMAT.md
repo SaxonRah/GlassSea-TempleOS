@@ -222,7 +222,8 @@ Commits form a chain through `parent`, newest first, starting from the head's
 tree, find the entry, follow it. Read the blob's payload. Verify hashes on the
 way. `glasssea.py` and the HolyC library check every object they read against
 the hash in the pointer that led to it. The reader inside the kernel, which
-only serves the boot drive until the library has loaded, does not.
+only serves the boot drive until the library has loaded, checks each object
+against the hash in its own header.
 
 **Write a file.**
 

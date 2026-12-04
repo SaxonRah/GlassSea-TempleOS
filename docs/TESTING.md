@@ -67,9 +67,12 @@ the installed system:
 5. **Kernel rebuild.** A function is added to the kernel source, the kernel
    is rebuilt with `GsKernel`, and after a reboot that function must exist.
 6. **Kernel fall-back.** The kernel source is changed so the kernel hangs,
-   and rebuilt. The next boot must hang; the one after must be running the
+   and installed with TempleOS's own `BootHDIns`. The next boot must hang; the one after must be running the
    previous kernel, name the changed source file in its report, and
    `GsRestore` must bring the source back from a snapshot.
+   **A damaged disk.** One bit of the root directory is changed on the disk.
+   The next boot must stop: the kernel checks what it reads against its
+   hash. The one after must come up in the last state that booted.
 7. **Booting a snapshot once.** `GsBootOnce("installed")`: the next boot must
    be running the first snapshot's files and its kernel, refuse writes, and
    leave the head on disk exactly as it was; the boot after must be the
