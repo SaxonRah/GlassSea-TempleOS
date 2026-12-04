@@ -8,9 +8,10 @@ The on-disk format is in [FORMAT.md](FORMAT.md). This page is about the code.
 | --- | --- |
 | `GlassSea/Sha256.HC` | SHA-256 |
 | `GlassSea/GlassSea.HC` | The file system as a library over a volume: objects, trees, snapshots, diff, rollback, compaction, checking, backup. Works on a file or a partition. |
-| `GlassSea/GsDrv.HC` | The driver: makes a volume a drive letter, the start-up fall-back, `GsKernel`, `GsCompactDrv`, `GsFmtDrv` |
+| `GlassSea/GsDrv.HC` | The driver: makes a volume a drive letter, the start-up fall-back, `GsKernel`, `GsCompactDrv`, `GsFmtDrv`, more hard disks (`GsDisks`, `GsDiskNew`), `GsBackupTo` |
 | `GlassSea/GsBrowse.HC` | `GsBrowse` and `GsHist`: history as pages of links |
 | `GlassSea/GsRecover.HC` | `GsRecover` and `GsRecoverDrv`: rebuild a lost head from the log |
+| `GlassSea/GsRepair.HC` | `GsRepair`: put damaged objects back from a backup |
 | `GlassSea/GsKernel.HC` | The small reader that is compiled into the kernel |
 | `GlassSea/GsBootHD.HC` | The boot block code, with the kernel fall-back |
 | `GlassSea/GsLoad.HC` | Loads all of the above at start-up |

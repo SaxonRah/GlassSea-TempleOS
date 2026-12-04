@@ -19,6 +19,7 @@
   glasssea.py check VOL                  verify every object and every pointer
   glasssea.py backup VOL DEST            make volume DEST hold all VOL has: files and snapshots;
                                          run again, it copies only what is new
+  glasssea.py repair VOL COPY            put back, from a backup, every object of VOL that is damaged
   glasssea.py recover VOL [--list] [--root HASH] [--force]
                                          rebuild the head from the log when every copy of it is lost
   glasssea.py info  VOL
@@ -419,6 +420,159 @@ def backup(src, dst):
     dst.write_head()
     print(f"{len(todo)} snapshot(s) copied, {(dst.live_blocks() - before) * BLK >> 10} KB")
     return len(todo)
+
+
+def repair(v, k):
+    """Put back every damaged object of v that the copy k has. An object is
+    known by its hash, so the copy's is the same object wherever it is there.
+    A file's bytes go back as they are. A directory or snapshot holds the
+    addresses of what it points at, and those are v's own: they are looked up
+    by hash among the object headers in v's log; one that has no whole header
+    left there is appended afresh. A repaired object is written where it was,
+    so nothing that points at it has to change. -> (repaired, not repairable)."""
+    def reachable(vol):                                     # hash -> pointer, for all a volume's head leads to
+        out, todo = {}, [(vol.root, TREE)] + [(c["ptr"], COMMIT) for c in vol.commits()]
+        while todo:
+            ptr, kind = todo.pop()
+            if (kind, ptr[2]) in out:
+                continue
+            out[kind, ptr[2]] = ptr
+            if kind == TREE:
+                todo += [(e.ptr, TREE if e.is_dir else BLOB) for e in vol.tree(ptr)]
+            elif kind == COMMIT:
+                todo.append((vol.read_commit(ptr)["root"], TREE))
+        return out
+    try:
+        have = reachable(k)
+    except Corrupt as e:
+        die(f"the copy is damaged itself: {e}")
+
+    def put_header(addr, kind, size, h, seq):
+        hdr = b"GSOBJECT" + struct.pack("<qqq", kind, size, seq) + h
+        v.f.seek(addr * BLK)
+        v.f.write((hdr + sha(hdr) + struct.pack("<q", v.uid)).ljust(BLK, b"\0"))
+
+    def walk(fix):
+        """Go through v's log by its headers: hash -> address of every object.
+        At a header that is not whole, find where the next whole one is. If
+        what lies between is an object the copy knows, by its hash, only the
+        header was lost: write it again. With fix, anything else there gets a
+        header that makes it one unused file, so the log can be followed."""
+        found, addr, n, seq = {}, v.start, 0, 0
+        while addr != v.tail and len(found) <= v.blocks:
+            if v.wrap and addr == v.wrap:
+                addr = v.log_start
+                continue
+            try:
+                kind, size, seq, h = v.header(addr)
+            except Corrupt:                                 # (seq: still the object before's, the best there is.
+                                                            # Numbers in the log must not go down: section 9.)
+                end = addr + 1
+                stop = v.wrap if v.wrap and addr >= v.tail else v.tail if addr < v.tail else v.blocks
+                while end < stop:
+                    try:
+                        v.header(end)
+                        break
+                    except Corrupt:
+                        end += 1
+                data, size = v._read(addr + 1, end - addr - 1), None
+                for (kind, h), src in have.items():
+                    if (src[1] + BLK - 1) // BLK == end - addr - 1 and v.hash_of(kind, data[:src[1]]) == h:
+                        size = src[1]
+                        put_header(addr, kind, size, h, seq)
+                        print(f"repaired: the header at block {addr}")
+                        n += 1
+                        break
+                if size is None:
+                    if fix:
+                        put_header(addr, BLOB, len(data), sha(data), seq)
+                    addr = end
+                    continue
+            found[kind, h] = (addr, seq)
+            seqs[addr] = seq
+            addr += 1 + (size + BLK - 1) // BLK
+        return found, n
+
+    seqs = {}                                               # address -> sequence number, of every whole header
+    mine, done = walk(False)                                # hash -> address, from the headers in v's log
+    grew = [False]
+
+    def place(kind, ptr):
+        """Address in v of the object ptr names (ptr is the copy's: only its
+        hash and size count). If no whole header in v's log has that hash, the
+        object is appended from the copy, so that it has an address."""
+        if (kind, ptr[2]) in mine:
+            return mine[kind, ptr[2]][0]
+        src = have.get((kind, ptr[2]))
+        if not src:
+            return 0
+        data = rebuilt(kind, src)
+        if data is None:
+            return 0
+        new = v.append(kind, data, ptr[2])
+        mine[kind, ptr[2]] = (new[0], v.new_seq)
+        grew[0] = True
+        return new[0]
+
+    def rebuilt(kind, src):
+        """The copy's object at src as it has to read in v: a file's bytes as
+        they are, a directory or snapshot with v's addresses in it."""
+        data = k.load(src, kind)
+        if kind == TREE:
+            ents = v.parse_tree(data)
+            for e in ents:
+                e.addr = place(TREE if e.is_dir else BLOB, e.ptr)
+            return tree_bytes(ents) if all(e.addr for e in ents) else None
+        if kind == COMMIT:
+            c = k.read_commit(src)
+            root = place(TREE, c["root"])
+            parent = (place(COMMIT, c["parent"]) if c["parent"][0] else 0,) + tuple(c["parent"][1:])
+            if not root or (c["parent"][0] and not parent[0]):
+                return None
+            return commit_bytes((root,) + tuple(c["root"][1:]), parent, c["tm"], c["date"], c["flags"], c["name"], c["note"])
+        return data
+
+    lost, seen = 0, set()
+    todo = [(v.root, TREE, "/")] + [(v.commit, COMMIT, "snapshot")] * bool(v.commit[0])
+    while todo:
+        ptr, kind, what = todo.pop()
+        if ptr[0] in seen:
+            continue
+        seen.add(ptr[0])
+        try:
+            data = v.load(ptr, kind)
+        except Corrupt:
+            src = have.get((kind, ptr[2]))
+            data = rebuilt(kind, src) if src and src[1] == ptr[1] and v.log_start <= ptr[0] < v.blocks else None
+            if data is None:
+                print(f"not in the copy: {what}")
+                lost += 1
+                continue
+            try:                                            # the header's own number, if the header is whole;
+                seq = v.header(ptr[0])[2]                   # else that of the object before it in the log
+            except Corrupt:
+                part = [q for a, q in seqs.items() if a < ptr[0] and (a >= v.start) == (ptr[0] >= v.start)]
+                seq = max(part, default=0)
+            put_header(ptr[0], kind, len(data), ptr[2], seq)
+            v.f.write(data.ljust((len(data) + BLK - 1) // BLK * BLK, b"\0"))
+            mine[kind, ptr[2]] = (ptr[0], seq)
+            print(f"repaired: {what}")
+            done += 1
+        if kind == TREE:
+            todo += [(e.ptr, TREE if e.is_dir else BLOB, what + e.name + "/" * e.is_dir) for e in v.parse_tree(data)]
+        elif kind == COMMIT:
+            root, parent = PTR.unpack_from(data, 0), PTR.unpack_from(data, 48)
+            name = data[112:256].split(b"\0")[0].decode("latin-1")
+            todo.append((root, TREE, f"snapshot '{name}' /"))
+            if parent[0]:
+                todo.append((parent, COMMIT, "snapshot"))
+    walk(True)                                              # what could not be put right is closed off
+    v.f.flush()
+    os.fsync(v.f.fileno())
+    if grew[0]:
+        v.write_head()                                      # what was appended is in the log from here on
+    print(f"{done} object(s) repaired" + (f", {lost} could not be" if lost else ""))
+    return done, lost
 
 
 def split(path):
@@ -959,6 +1113,7 @@ def main():
     cmd("hist", "path")
     cmd("check")
     cmd("backup", "dest")
+    cmd("repair", "copy")
     s = cmd("recover"); s.add_argument("--list", action="store_true"); s.add_argument("--root", metavar="HASH")
     s.add_argument("--force", action="store_true")
     cmd("compact").add_argument("--keep", type=int)
@@ -974,8 +1129,14 @@ def main():
             return recover(v, a.vol, a.root, a.list)
         finally:
             v.f.close()
-    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact", "backup"))
+    v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact", "backup", "repair"))
     try:
+        if a.c == "repair":
+            k = Volume(a.copy)
+            try:
+                sys.exit(1 if repair(v, k)[1] else 0)
+            finally:
+                k.f.close()
         if a.c == "backup":
             if os.path.exists(a.dest) and os.path.samefile(a.vol, a.dest):
                 die("a volume cannot be its own backup")

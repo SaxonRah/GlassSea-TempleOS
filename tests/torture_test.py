@@ -57,7 +57,7 @@ def main():
         sys.exit(f'the VM "{args.vm}" is not running; python vm.py --vm {args.vm} boot')
     disc = os.path.join(work, "disc")
     os.makedirs(disc)
-    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC", "GsRecover.HC"):
+    for n in ("Sha256.HC", "GlassSea.HC", "GsBootHD.HC", "GsDrv.HC", "GsBrowse.HC", "GsRecover.HC", "GsRepair.HC"):
         shutil.copy(os.path.join(ROOT, "GlassSea", n), disc)
     for n in ("GsTLoad.HC", "GsTFlush.HC", "GsTorture.HC"):
         shutil.copy(os.path.join(ROOT, "tests", "guest", n), disc)

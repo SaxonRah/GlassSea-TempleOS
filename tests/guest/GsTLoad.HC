@@ -8,3 +8,4 @@
 #include "T:/GsBrowse"
 #endif
 #include "T:/GsRecover"
+#include "T:/GsRepair"

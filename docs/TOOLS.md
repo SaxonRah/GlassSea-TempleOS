@@ -59,6 +59,7 @@ in a file, with no VM involved.
     python glasssea.py check gs.img                   # verify every hash
 
     python glasssea.py backup gs.img copy.img         # copy.img: files and snapshots of gs.img
+    python glasssea.py repair gs.img copy.img         # put back what is damaged in gs.img
 
 Also `ls`, `cat`, `get`, `rm`, `log`, `hist`, `policy`, `compact`, `info`. `info`
 shows the snapshot setting among other things. `ls`, `cat`

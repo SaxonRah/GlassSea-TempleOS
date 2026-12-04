@@ -422,6 +422,37 @@ class Case(unittest.TestCase):
         self.assertEqual((before.seq, before.root), (after.seq, after.root))
         self.assertIn("volume is healthy", self.run_ok("check", dst).decode())
 
+    def test_repair_from_the_copy(self):
+        dst = os.path.join(self.dir.name, "b.gs")
+        self.run_ok("mkfs", dst, "--size", "8M")
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Sub/More.HC")
+        self.run_ok("backup", self.vol, dst)
+        self.fill(1, 3000)                                            # this the copy does not have
+        v = gs.Volume(self.vol)
+        big, sub, later = (v.lookup(v.root, p) for p in ("Sub/Big.BIN", "Sub", "Dir/Churn.BIN"))
+        old = next(v.commits())                                       # the snapshot the backup took
+        v.f.close()
+        listing = self.run_ok("ls", self.vol, "-r")
+        self.poke((big.addr + 3) * BLK + 7, b"\xff\x00\xff")          # a file's contents
+        self.poke(big.addr * BLK + 40, b"\xff")                       # and its header
+        self.poke((sub.addr + 1) * BLK + 64, b"\xff\xff")             # a directory
+        self.poke((old["ptr"][0] + 1) * BLK + 120, b"X")              # a snapshot
+        self.poke(old["root"][0] * BLK, bytes(BLK))                   # the header of a snapshot's root directory
+        self.assertNotEqual(self.run_gs("check", self.vol).returncode, 0)
+        out = self.run_ok("repair", self.vol, dst).decode()
+        self.assertIn("4 object(s) repaired", out)
+        self.healthy()
+        self.assertEqual(self.run_ok("ls", self.vol, "-r"), listing)
+        with open(os.path.join(self.src, "Sub", "Big.BIN"), "rb") as f:
+            self.assertEqual(self.run_ok("cat", self.vol, "Sub/Big.BIN"), f.read())
+        self.assertIn("0 object(s) repaired", self.run_ok("repair", self.vol, dst).decode())   # nothing to do
+        self.poke((later.addr + 2) * BLK, b"\xff\xfe\xfd")            # written after the backup: not in the copy
+        r = self.run_gs("repair", self.vol, dst)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not in the copy: /Dir/Churn.BIN", r.stdout.decode())
+
     def test_volume_full(self):
         self.write("Huge.BIN", os.urandom(9 << 20))
         r = self.run_gs("put", self.vol, os.path.join(self.src, "Huge.BIN"), "Huge.BIN")

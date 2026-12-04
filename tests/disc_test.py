@@ -484,6 +484,17 @@ def restore_drill(head):
     guest_d("U0 GsT6() {I64 e=GsDiskNew(FALSE);"                               # the blank disk becomes drive E
             "if (e=='E' && GsVol('E') && GsBackup(GsVol('C'),GsVol('E'))) @DONE@} GsT6;",
             "GsDiskNew or GsBackup onto the second disk failed", 900)
+    # Backups by themselves: name E as the backup drive from the running system, change a file,
+    # reboot. E has no letter after a reboot; the boot has to find it and bring it up to date.
+    tool("vm.py", "boot", "--drive", "C")
+    guest("U0 GsT9() {if (GsDisks==1 && GsBackupTo('E') && FileWrite(\"C:/Home/Auto.TXT\",\"auto\",4)) @DONE@} GsT9;",
+          "GsBackupTo failed", 600)
+    tool("vm.py", "boot", "--drive", "C")
+    time.sleep(20)                                        # the backup runs when start-up has finished
+    guest('if (GsVol(\'E\') && FileFind("E:/Home/Auto.TXT") && FileFind("E:/.snap/booted/Home/Auto.TXT")) @DONE@',
+          "the boot did not bring the backup drive up to date", 300)
+    tool("vm.py", "boot", "--drive", "D")
+    guest_d("if (GsDisks==1 && GsBackup(GsVol('C'),GsVol('E'))) @DONE@", "GsBackup from the rescue system failed", 600)
     path = volume_c()
     v = gs.Volume(path)
     v.f.close()
@@ -505,7 +516,8 @@ def restore_drill(head):
     guest("if (blkdev.boot_drv_let=='C' && GsVol('C')) @DONE@", "the restored drive C did not boot")
     time.sleep(15)                                        # its first good boot writes its first boot record
     booted_good("after the restore", fresh=False)
-    print("15. added a second hard disk (GsDiskNew), backed drive C up to it, erased C, restored it from the")
+    print("15. added a second hard disk (GsDiskNew) and backed drive C up to it; named it the backup drive")
+    print("    (GsBackupTo), and the next boot brought it up to date by itself; erased C, restored it from the")
     print("    backup after a reboot (GsDisks, GsBackup, GsKernel): same files, same snapshots, and it boots")
 
 

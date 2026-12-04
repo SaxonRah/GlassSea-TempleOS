@@ -522,6 +522,8 @@ U0 GsAttachAll()
 
 Bool gs_once_said=FALSE;
 
+extern U0 GsAutoBackup(CGsVol *v);	//Below, with the other backup code
+
 public U0 GsBootOk()
 {//Called when start-up has finished (by MakeHome.HC, after HomeSys.HC). If
 //TempleOS booted from GlassSea, record that this state boots, so a later
@@ -646,6 +648,7 @@ public U0 GsBootOk()
   GsBlkWrite(v,rec,3,1);
   Free(rec);
   gs_boot_fallback=3;
+  GsAutoBackup(v);
 }
 
 public Bool GsKernelPost(U8 drv_let)
@@ -924,6 +927,76 @@ public U8 GsDiskNew(Bool confirm=TRUE)
   }
   LinkedLstDel(head);
   return let;
+}
+
+//**************** Backups that run by themselves ****************
+//GsBackupTo('E') names the drive that backups of the boot drive go to, and
+//makes the first one. From then on, each time start-up has finished, that
+//drive is looked for (among the hard disks without a letter, too) and
+//brought up to date. It is known by its volume's number, not its letter.
+//GsBackupTo(0) stops that.
+
+#define GS_BKP_FILE	"::/GlassSea/Backup.TXT"
+
+CGsVol *GsVolById(I64 uid)
+{//The mounted volume with this number, if there is one.
+  I64 i;
+  for (i=0;i<32;i++)
+    if (gs_drv_vols[i])
+      if (gs_drv_vols[i]->uid==uid)
+	return gs_drv_vols[i];
+  return NULL;
+}
+
+U0 GsAutoBackup(CGsVol *v)
+{//The end of GsBootOk(): bring the backup drive up to date, if one is named.
+  U8 *st;
+  CGsVol *k;
+  I64 uid;
+  Bool old;
+  if (!FileFind(GS_BKP_FILE))
+    return;
+  st=FileRead(GS_BKP_FILE);
+  uid=Str2I64(st,16);
+  Free(st);
+  if (!(k=GsVolById(uid))) {
+    old=Silent;
+    GsDisks;
+    Silent(old);
+    k=GsVolById(uid);
+  }
+  if (k && k!=v)
+    GsBackup(v,k);
+  else
+    "GlassSea: the backup drive is not there; no backup was made.\n"
+	  "(GsBackupTo(0); stops looking for it.)\n";
+}
+
+public Bool GsBackupTo(U8 drv_let=0)
+{//Name the drive backups of the drive TempleOS booted from go to, and make
+//one now. After that one is made after every boot that finishes. No drive
+//letter: stop.
+  CGsVol *v=GsVol(blkdev.boot_drv_let),*k;
+  U8 *st;
+  if (!drv_let) {
+    Del(GS_BKP_FILE);
+    return TRUE;
+  }
+  k=GsVol(drv_let);
+  if (!v || !k || v==k) {
+    "GlassSea: this needs TempleOS booted from a GlassSea drive, and another\n"
+	  "GlassSea drive to copy to (GsDiskNew() makes one of a blank disk)\n";
+    return FALSE;
+  }
+  st=MStrPrint("%X",k->uid);	//First, so that the copy has it too: a drive
+  FileWrite(GS_BKP_FILE,st,StrLen(st));	//restored from it goes on backing up
+  Free(st);
+  if (!GsBackup(v,k)) {
+    Del(GS_BKP_FILE);
+    return FALSE;
+  }
+  "GlassSea: drive %C will be brought up to date after every boot.\n",drv_let;
+  return TRUE;
 }
 
 U0 GsReattachAll()

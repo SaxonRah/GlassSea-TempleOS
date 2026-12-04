@@ -74,7 +74,7 @@ copy only what has changed ([USING.md](USING.md), "A second copy"). Each
 object is checked against its hash as it is read, so damage is not copied:
 the backup stops instead. The copy is an ordinary volume, and a backup from
 it onto a new drive is the restore. It is not a mirror: it is as recent as
-the last time it was run.
+the last time it was run, which `GsBackupTo` makes every boot.
 
 **Tested by.** `tests/test_glasssea.py`: a backup, a second run that writes
 nothing, one changed file costing one file, history kept after the source
@@ -112,13 +112,18 @@ file system passes it on. FAT, ext4 and NTFS do not checksum file contents.
 SHA-256, and the pointer to it carries the same hash. The library checks
 every object it reads; a file that does not match its hash is not returned.
 `GsCheck(GsVol('C'));` verifies the whole drive, and `glasssea.py check`
-does the same from outside. The reader inside the kernel, which serves the
+does the same from outside. With a backup, `GsRepair` puts back what was
+found damaged: the copy's object with the same hash is the same object. The reader inside the kernel, which serves the
 boot drive until the library has loaded, checks what it reads too: a boot
 does not run a start-up file or compile from a directory that does not match
 its hash. It stops, and the next boot falls back to the last state that
 booted.
 
-**Tested by.** `GsCheck` against three volumes damaged in different ways
+**Tested by.** `GsRepair` on a volume with a file's contents, a directory, a
+snapshot and two headers damaged, on the host and (three of those) in
+TempleOS: all must come back and the volume must pass its check; an object
+the copy does not have must be reported and left. `GsCheck` against three
+volumes damaged in different ways
 (`tests/guest_test.py`, read part), where it must find what `glasssea.py
 check` finds. `tests/disc_test.py`, step 9: one bit of the root directory
 of an installed system is changed on the disk; the boot must stop, and the
