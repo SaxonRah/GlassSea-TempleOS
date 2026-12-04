@@ -8,6 +8,8 @@ by hand:
     python -m unittest discover tests
 
 `tests/test_glasssea.py`: the reference implementation against itself. No VM.
+GitHub runs these on every push and pull request, on Linux and Windows
+(`.github/workflows/host-tests.yml`).
 After nearly every step it also wipes every copy of the head from a copy of
 the volume and has `glasssea.py recover` rebuild it, which must give back
 the head that was wiped.
