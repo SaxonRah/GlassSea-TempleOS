@@ -14,6 +14,52 @@ Adam("#include \"T:/GsTLoad\";");	//Put the library under test in the Adam task
 
 #ifdef FSt_GLASSSEA
 
+U0 GdBlkWrites()
+{//A file opened for writing is kept in memory and written whole by FClose().
+  CFile *f;
+  CDirEntry de;
+  U8 blk[512],*buf;
+  I64 seq,size,a=0,b=0,c=0,d=0,e=0;
+  if (f=FOpen("R:/DB.BIN","w",10))	//Ten blocks of zeros, as Demo/Dsk/DataBase.HC starts
+    FClose(f);
+  if (FileFind("R:/DB.BIN",&de)) {
+    a=de.size==5120;
+    Free(de.full_name);
+  }
+  seq=GsVol('R')->seq;
+  if (f=FOpen("R:/DB.BIN","w+")) {//Change one block of it
+    MemSet(blk,'q',512);
+    b=FBlkWrite(f,blk,3,1) && GsVol('R')->seq==seq;	//Nothing is on the disk yet
+    FClose(f);
+    b+=GsVol('R')->seq==seq+1;	//Now it is: one head write
+  }
+  if (f=FOpen("R:/DB.BIN","r")) {
+    c=FBlkRead(f,blk,3,1) && blk[0]=='q' && blk[511]=='q';
+    c+=FBlkRead(f,blk,2,1) && !blk[0] && !blk[511];
+    c+=!FBlkRead(f,blk,10,1);	//Past the end
+    FClose(f);
+  }
+  if (f=FOpen("R:/Seq.BIN","w")) {//No size given: it grows as it is written
+    MemSet(blk,'a',512);
+    FBlkWrite(f,blk);
+    MemSet(blk,'b',512);
+    FBlkWrite(f,blk);
+    MemSet(blk,'c',512);
+    FBlkWrite(f,blk);
+    d=FBlkRead(f,blk,1,1) && blk[7]=='b';	//Reading back what is not written yet
+    FClose(f);
+  }
+  if (buf=FileRead("R:/Seq.BIN",&size)) {
+    d+=size==1536 && buf[0]=='a' && buf[512]=='b' && buf[1535]=='c';
+    Free(buf);
+  }
+  if (f=FOpen("R:/Never.BIN","w")) {//Never closed: never written
+    FBlkWrite(f,blk);
+    e=!FileFind("R:/Never.BIN");
+  }
+  gd_o+=StrLen(StrPrint(gd_o,"CFILEW %d %d %d %d %d\n",a,b,c,d,e));
+}
+
 U0 GdSetup()
 {
   CGsVol *v;
@@ -143,18 +189,18 @@ U0 GdRest()
   gd_o+=StrLen(StrPrint(gd_o,"COUNT %d\n",GdCnt(tmpde)));
   DirTreeDel(tmpde);
   ok=0;
-  if (f=FOpen("R:/Tree/Text.TXT","r")) {//Block reads work; block writes are refused.
+  if (f=FOpen("R:/Tree/Text.TXT","r")) {//Block reads
     if (FBlkRead(f,blk,0,1) && !MemCmp(blk,"GlassSea is",11))
       ok=1;
     FClose(f);
   }
-  f=FOpen("R:/Tree/W.TXT","w");
-  gd_o+=StrLen(StrPrint(gd_o,"CFILE %d %d\n",ok,f!=NULL));
+  gd_o+=StrLen(StrPrint(gd_o,"CFILE %d\n",ok));
   GsSnap(GsVol('R'),"after del");
   FileWrite("R:/X.TXT","x",1);
   GsSnap(GsVol('R'),"after del");	//Same name twice
   GdSnapDirs;
   Copy("R:/Tree/Hello.HC",GS_SCRATCH "/GsBack.HC");
+  GdBlkWrites;
   Cd(GS_SCRATCH);
   GsUnmount('R');
   Free(blk);

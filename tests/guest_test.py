@@ -266,7 +266,8 @@ def part_drive(args, run_id, work):
     expect("files at the snapshot", names(d, "drive"),
            ["L.TXT", "Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Sub/Deep/", "Tree/Sub/Deep/Big.BIN",
             "Tree/Sub/Note.TXT", "Tree/Text.TXT", "Z.TXT.Z"])
-    expect("files at head", names(d), ["L.TXT", "Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Text.TXT", "X.TXT", "Z.TXT.Z"])
+    expect("files at head", names(d), ["DB.BIN", "L.TXT", "Seq.BIN", "Tree/", "Tree/Hello.HC", "Tree/Sub/", "Tree/Text.TXT",
+                                       "X.TXT", "Z.TXT.Z"])
     expect("CopyTree: Big.BIN", cat(d, "Tree/Sub/Deep/Big.BIN", "drive") == big, True)
     expect("CopyTree: Note.TXT", cat(d, "Tree/Sub/Note.TXT", "drive"), b"plain text file")
     expect("FileWrite of a .Z file", cat(d, "Z.TXT.Z") == para, True)
@@ -274,7 +275,11 @@ def part_drive(args, run_id, work):
     expect("FileFind", fact.get("FIND"), "1 0")
     expect("running a HolyC file from the drive", fact.get("EXE"), "33")
     expect("FilesFind after deleting", fact.get("COUNT"), "4")
-    expect("block reads work, block writes are refused", fact.get("CFILE"), "1 0")
+    expect("block reads work", fact.get("CFILE"), "1")
+    expect("FOpen for writing: a file of a given size; a block changed, on the disk only after FClose; read back "
+           "block by block; a file that grows; a file never closed is never written", fact.get("CFILEW"), "1 2 3 2 1")
+    expect("the file changed one block at a time", cat(d, "DB.BIN") == bytes(1536) + b"q" * 512 + bytes(3072), True)
+    expect("the file written block after block", cat(d, "Seq.BIN"), b"a" * 512 + b"b" * 512 + b"c" * 512)
     expect(".snap: a file found by snapshot directory, by reference, and not in a snapshot that is not there",
            fact.get("SNAPFIND"), "1 1 0")
     expect(".snap: FileRead, Cd and a relative FileFind inside a snapshot", fact.get("SNAPREAD"),

@@ -119,11 +119,24 @@ def patch(name, t):
                     "    case FSt_REDSEA:\n      return c;\n    case FSt_GLASSSEA:\n      return dv->drv_offset+c+1;\n"
                     "    case FSt_FAT32:\n      return dv->data_area+c*dv->spc;")
     if name == "BlkDev/DskCFile.HC":
+        # A GlassSea file opened for writing is kept in memory and written whole when
+        # it is closed: see "Files opened for writing" in GlassSea/GsKernel.HC.
         t = swap(t, "  if (f->dv->fs_type==FSt_REDSEA)\n    contiguous=TRUE;",
-                 "  if (f->dv->fs_type==FSt_GLASSSEA && StrOcc(flags,'w')) {\n"
-                 "    PrintErr(\"GlassSea files are written whole.Use FileWrite().\\n\");\n"
-                 "    Free(full_name);\n    Free(f);\n    return NULL;\n  }\n"
+                 "  if (f->dv->fs_type==FSt_GLASSSEA && StrOcc(flags,'w'))\n"
+                 "    return GsKFOpenW(f,full_name,flags,cnt);\n"
                  "  if (f->dv->fs_type==FSt_REDSEA || f->dv->fs_type==FSt_GLASSSEA)\n    contiguous=TRUE;")
+        t = swap(t, "  CDirContext *dirc;\n  if (f) {\n",
+                 "  CDirContext *dirc;\n  if (f) {\n    if (f->flags & FF_GS_MEM) {\n      GsKFClose(f);\n      return;\n    }\n")
+        for rw, flag in (("Read", "FALSE"), ("Write", "TRUE")):
+            t = swap(t, f"Bool FBlk{rw}(CFile *f,U8 *buf,I64 blk=FFB_NEXT_BLK,I64 cnt=1)\n"
+                     f"{{//{rw} [nth,n+cnt) blks of file.\n  CDrv *dv=f->dv;\n"
+                     "  I64 spc=dv->spc,i,j,c=f->de.clus" + (",c1" if rw == "Write" else "") + ";\n"
+                     "  if (!f || !dv) return FALSE;\n",
+                     f"Bool FBlk{rw}(CFile *f,U8 *buf,I64 blk=FFB_NEXT_BLK,I64 cnt=1)\n"
+                     f"{{//{rw} [nth,n+cnt) blks of file.\n  CDrv *dv=f->dv;\n"
+                     "  I64 spc=dv->spc,i,j,c=f->de.clus" + (",c1" if rw == "Write" else "") + ";\n"
+                     "  if (!f || !dv) return FALSE;\n"
+                     f"  if (f->flags & FF_GS_MEM)\n    return GsKFBlk(f,buf,blk,cnt,{flag});\n")
         return swap(t, "    if (f->dv->fs_type!=FSt_REDSEA &&\n", "    if (f->dv->fs_type!=FSt_REDSEA && f->dv->fs_type!=FSt_GLASSSEA &&\n")
     raise KeyError(name)
 

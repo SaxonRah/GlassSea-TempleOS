@@ -27,8 +27,9 @@ can read in a hex dump.
 
 ### Not in version 1
 
-- Partial file writes (`FOpen`/`FBlkWrite`). Files are written whole, which is
-  how nearly all TempleOS code already writes them.
+- Changing part of a file on the disk. Files are written whole, which is
+  how nearly all TempleOS code already writes them. `FOpen`/`FBlkWrite`
+  work on a copy in memory that `FClose` writes as a new file.
 - Hard links, permissions, or anything else RedSea does not have.
 
 ## 2. Conventions
