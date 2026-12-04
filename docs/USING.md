@@ -272,8 +272,14 @@ The file must be contiguous, which on a FAT32 drive means a name ending in
   `GsBegin`/`GsEnd` around many writes avoids that.
 - Any number of tasks can use a GlassSea drive, and the GlassSea commands,
   at the same time.
-- Files are written whole. Opening one for block writes (`FOpen` with `"w"`)
-  is refused; block reads work.
+- Files are written whole. A file opened for block writes (`FOpen` with
+  `"w"` or `"w+"`) is kept in memory: `FBlkRead` and `FBlkWrite` work on that
+  copy, and `FClose` writes it as one new file. So `::/Demo/Dsk/DataBase.HC`
+  and the like run unchanged, with three differences from RedSea. Nothing
+  is on the disk until `FClose`, and a file never closed is never written.
+  The file has to fit in memory. And every `FClose` after a change writes
+  the whole file again, so a big file changed a block at a time fills the
+  drive quickly: that is what snapshots cost for such a file.
 - File names are limited to 37 characters, as on RedSea.
 - After editing the library in `C:/GlassSea`,
   `Adam("#include \"::/GlassSea/GsLoad\"");` loads the new code without a

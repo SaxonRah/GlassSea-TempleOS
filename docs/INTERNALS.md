@@ -32,6 +32,9 @@ match, and stops if anything is not as V5.03 has it.
   `fp_gs_mk_dir`, `fp_gs_files_del`). Fifteen kernel files are touched.
 - One new kernel file, `GlassSea/GsKernel.HC`, installed as
   `/Kernel/BlkDev/FileSysGlassSea.HC`.
+- `FOpen`, `FBlkRead`, `FBlkWrite` and `FClose` hand a GlassSea file opened
+  for writing to three functions in that file, which keep it in memory and
+  write it whole when it is closed.
 - `BootMHDIns` (the boot menu installer, in `/Adam`) accepts GlassSea
   partitions.
 - `BootHDIns` (the kernel installer, also in `/Adam`), after writing
@@ -46,7 +49,8 @@ the stock tree (`python redsea.py get TempleOS.ISO / src`).
 
 TempleOS compiles most of itself from source files on the boot drive, so the
 kernel has to read GlassSea before any loadable code exists. That is what the
-in-kernel reader is for: it can find and read files, nothing more. It checks
+in-kernel reader is for: it can find and read files, and keep a file opened
+for block writes in memory until it is closed, nothing more. It checks
 each object against the hash in its header and returns nothing for one that
 does not match.
 

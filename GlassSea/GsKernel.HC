@@ -3,12 +3,13 @@
 //
 //TempleOS compiles most of itself from source files on the boot drive, so
 //to boot from a GlassSea partition the kernel has to read one before any
-//loadable code exists. This file is that reader, and nothing more: find,
-//read, list. Every object it reads is checked against its hash, so a file
-//damaged on the disk is not loaded: the boot stops, and the one after falls
-//back as it does for any boot that fails. Writing, snapshots and batches
-//come from GlassSea.HC and GsDrv.HC, which replace these functions (through
-//the fp_gs_ hooks) when they load.
+//loadable code exists. This file is that reader, and little more: find,
+//read, list, and files opened for block writes (at the end). Every object
+//it reads is checked against its hash, so a file damaged on the disk is
+//not loaded: the boot stops, and the one after falls back as it does for
+//any boot that fails. Writing, snapshots and batches come from GlassSea.HC
+//and GsDrv.HC, which replace these functions (through the fp_gs_ hooks)
+//when they load.
 //
 //Names here are kept apart from the library's (GsK, CGsK) so both can be
 //loaded at once.
@@ -300,6 +301,108 @@ CDirEntry *GsKFilesFind2(U8 *files_find_mask,I64 fuf_flags,CDirEntry *parent)
 CDirEntry *GsKFilesFind(U8 *files_find_mask,I64 fuf_flags)
 {
   return GsKFilesFind2(files_find_mask,fuf_flags,NULL);
+}
+
+//**************** Files opened for writing ****************
+//FOpen(), FBlkRead(), FBlkWrite() and FClose() treat a file as blocks on
+//the disk that can be changed one at a time. A GlassSea file cannot: its
+//blocks are covered by its hash, and nothing written is ever changed. So
+//a file opened with "w" is kept in memory: block reads and writes work on
+//that copy, and FClose() writes it as one new file. Until FClose() the
+//disk has the file as it was, or no file; a file that is never closed is
+//never written. /Kernel/BlkDev/DskCFile.HC calls these three (the patch
+//adds the calls); f->clus_buf is the copy and f->clus its length in blocks.
+
+#define FF_GS_MEM	64	//With FF_WRITE and the others in KernelA.HH
+
+extern CDirContext *DirContextNew(U8 *_mask,Bool make_mask=FALSE,
+	Bool make_dirs=FALSE,Bool no_mask=FALSE);
+extern U0 DirContextDel(CDirContext *dirc,Bool restore=TRUE);
+
+CFile *GsKFOpenW(CFile *f,U8 *full_name,U8 *flags,I64 cnt)
+{//The rest of FOpen() for "w" and "w+" on a GlassSea drive. f->dv and
+//f->max_blk are set. "w+" starts from the file as it is, "w" from cnt
+//blocks of zeros.
+  CDirContext *dirc;
+  I64 blks;
+  f->flags=FF_WRITE|FF_GS_MEM;
+  if (StrOcc(flags,'+') && FileFind(full_name,&f->de,FUF_JUST_FILES)) {
+    Free(full_name);
+    blks=(f->de.size+BLK_SIZE-1)>>BLK_SIZE_BITS;
+    f->clus=blks+1;
+    f->clus_buf=CAlloc(f->clus<<BLK_SIZE_BITS);
+    if (blks)
+      BlkRead(f->dv,f->clus_buf,Clus2Blk(f->dv,f->de.clus),blks);
+    return f;
+  }
+  if (dirc=DirContextNew(full_name)) {
+    StrCpy(f->de.name,dirc->mask);
+    DirContextDel(dirc);
+    f->de.full_name=full_name;
+    f->flags|=FF_NEEDS_WRITE;
+    if (cnt<0)
+      cnt=0;
+    f->clus=cnt+1;
+    f->clus_buf=CAlloc(f->clus<<BLK_SIZE_BITS);
+    f->de.size=cnt<<BLK_SIZE_BITS;
+    return f;
+  }
+  Free(full_name);
+  Free(f);
+  return NULL;
+}
+
+Bool GsKFBlk(CFile *f,U8 *buf,I64 blk,I64 cnt,Bool write)
+{//FBlkRead() or FBlkWrite() on the copy in memory.
+  U8 *b;
+  I64 need;
+  if (blk==FFB_NEXT_BLK)
+    blk=f->fblk_num;
+  if (blk<0 || blk+cnt-1>f->max_blk)
+    return FALSE;
+  if (cnt<=0)
+    return TRUE;
+  need=blk+cnt;
+  if (write) {
+    if (need>f->clus) {//Grow, to at least twice the size
+      if (need<f->clus*2)
+	need=f->clus*2;
+      b=CAlloc(need<<BLK_SIZE_BITS);
+      MemCpy(b,f->clus_buf,f->clus<<BLK_SIZE_BITS);
+      Free(f->clus_buf);
+      f->clus_buf=b;
+      f->clus=need;
+      need=blk+cnt;
+    }
+    MemCpy(f->clus_buf+blk<<BLK_SIZE_BITS,buf,cnt<<BLK_SIZE_BITS);
+    if (f->de.size<need<<BLK_SIZE_BITS)
+      f->de.size=need<<BLK_SIZE_BITS;
+    f->flags|=FF_NEEDS_WRITE;
+  } else {
+    if (need>(f->de.size+BLK_SIZE-1)>>BLK_SIZE_BITS)
+      return FALSE;	//Past the end of the file
+    MemCpy(buf,f->clus_buf+blk<<BLK_SIZE_BITS,cnt<<BLK_SIZE_BITS);
+  }
+  f->fblk_num=need;
+  return TRUE;
+}
+
+U0 GsKFClose(CFile *f)
+{//FClose(): if anything was written, the copy becomes the file.
+  CDirContext *dirc;
+  if (f->flags&FF_NEEDS_WRITE) {
+    if (dirc=DirContextNew(f->de.full_name)) {
+      if (!(f->flags&FF_USE_OLD_DATETIME))
+	f->de.datetime=Now;
+      (*fp_gs_file_write)(dirc->dv,Fs->cur_dir,dirc->mask,f->clus_buf,
+	    f->de.size,f->de.datetime,FileAttr(dirc->mask,f->de.attr));
+      DirContextDel(dirc);
+    } else
+      PrintErr("GlassSea: no directory for %s\n",f->de.full_name);
+  }
+  Free(f->clus_buf);
+  Free(f->de.full_name);
+  Free(f);
 }
 
 //Until GsDrv.HC loads, a GlassSea drive is read-only.
