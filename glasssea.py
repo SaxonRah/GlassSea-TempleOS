@@ -17,6 +17,8 @@
                                          acted on by TempleOS, on the volume it boots from
   glasssea.py compact VOL [--keep N]     reclaim space; --keep N forgets all but the newest N snapshots
   glasssea.py check VOL                  verify every object and every pointer
+  glasssea.py recover VOL [--list] [--root HASH] [--force]
+                                         rebuild the head from the log when every copy of it is lost
   glasssea.py info  VOL
 
 REF is "head" (the current files), a snapshot name (the newest, if several
@@ -35,7 +37,9 @@ LOG_START = 16
 A_DIR, A_COMPRESSED, A_CONTIGUOUS = 0x10, 0x400, 0x800
 BLOB, TREE, COMMIT = 1, 2, 3
 P_EVERY_WRITE, P_ON_BOOT = 1, 2
-C_AUTO = 1
+C_AUTO, C_HEAD, C_PASS = 1, 2, 4                    # C_HEAD: a head record (FORMAT.md section 9), not a snapshot;
+                                                    # with C_PASS: one written as a compaction pass begins
+SPARE = 8                                           # the third copy of the head
 PTR = struct.Struct("<qq32s")                       # addr, size, hash
 ENTRY = struct.Struct("<H38sqqIi32s32x")            # attr, name, addr, size, time, date, hash
 NULL = (0, 0, bytes(32))
@@ -81,24 +85,36 @@ def commit_bytes(root, parent, tm, date, flags, name, note="", zero_addr=False):
 
 
 class Volume:
-    def __init__(self, path, write=False):
+    def __init__(self, path, write=False, need_head=True):
         try:
             self.f = open(path, "r+b" if write else "rb")
         except OSError as e:
             die(str(e))
         boot = self._read(0, 1)
-        if boot[8:16] != b"GLASSSEA" or boot[3] != 0x47 or boot[510:] != b"\x55\xaa":
+        self.boot_ok = boot[8:16] == b"GLASSSEA" and boot[3] == 0x47 and boot[510:] == b"\x55\xaa"
+        if not self.boot_ok and need_head:
             die(f"{path} is not a GlassSea volume")
-        self.version, self.blocks, self.log_start = struct.unpack_from("<qqq", boot, 16)
-        if self.version != 1:
+        self.version, self.blocks, self.log_start, self.uid = struct.unpack_from("<qqqq", boot, 16)
+        self.stamped = boot[56] == 1                        # every object says which volume it is of
+        if self.boot_ok and self.version != 1:
             die(f"unsupported GlassSea version {self.version}")
-        slots = [s for s in (self._slot(1), self._slot(2)) if s]
+        self.slots = {blk: self._slot(blk) for blk in (1, 2, SPARE)}
+        slots = [s for s in self.slots.values() if s]
+        self.rec_need = False
         if not slots:
-            die("both head slots are damaged; the volume cannot be mounted")
+            if need_head:
+                die("every copy of the head is damaged; the volume cannot be mounted.  See: glasssea.py recover")
+            return
         (self.slot, self.seq, self.tail, self.root, self.commit, self.policy,
          self.start, self.wrap) = max(slots, key=lambda s: s[1])
+        if self.slot == SPARE:
+            self.slot = 2                                  # the next write goes to slot A
         self.start = self.start or self.log_start          # volumes written before the log could wrap
         self.new_seq = self.seq + 1
+        if write and self.tail < self.blocks:              # an interrupted write left objects at the tail:
+            b = self._read(self.tail, 1)                   # number what is written now higher than those
+            if b[:8] == b"GSOBJECT" and sha(b[:64]) == b[64:96] and struct.unpack_from("<q", b, 96)[0] == self.uid:
+                self.new_seq = max(self.new_seq, struct.unpack_from("<q", b, 24)[0] + 1)
 
     # ---- raw access
     def _read(self, blk, n):
@@ -113,7 +129,12 @@ class Volume:
         return (blk, seq, tail, PTR.unpack_from(b, 24), PTR.unpack_from(b, 72)) + struct.unpack_from("<qqq", b, 120)
 
     def write_head(self):
-        """Objects first, head last: flush the log, then write the slot not in use."""
+        """Objects first, head last: flush the log, then write the slot not in use,
+        then the spare copy. If the root was not simply the newest directory
+        written (rec_need), say so in the log first, for recover."""
+        if self.rec_need:
+            self.head_record()
+            self.rec_need = False
         self.f.flush()
         os.fsync(self.f.fileno())
         b = (b"GSHEAD\0\0" + struct.pack("<qq", self.new_seq, self.tail) + PTR.pack(*self.root)
@@ -123,23 +144,41 @@ class Volume:
         self.f.write(b + sha(b))
         self.f.flush()
         os.fsync(self.f.fileno())
+        self.f.seek(SPARE * BLK)
+        self.f.write(b + sha(b))
+        self.f.flush()
+        os.fsync(self.f.fileno())
         self.seq, self.new_seq = self.new_seq, self.new_seq + 1
 
+    def head_record(self, flags=0):
+        """Say in the log what the head is: FORMAT.md section 9, "Recovery"."""
+        tm, date = to_cdate(time.time())
+        args = (self.root, self.commit, tm, date, C_HEAD | flags | self.policy << 8, "head")
+        if self.room(1):                                   # a full volume goes without
+            self.append(COMMIT, commit_bytes(*args), sha(commit_bytes(*args, zero_addr=True)))
+
     # ---- objects
-    def append(self, kind, payload, hash):
-        n = (len(payload) + BLK - 1) // BLK
+    def room(self, n, go=False):
+        """Is there room for an object with n payload blocks? go: move the tail
+        round the end of the volume if that is where the room is."""
         # The live log runs from start to tail, going round the end of the volume
         # at most once (wrap marks where). Free space is whatever is not in it.
         if self.tail >= self.start and not self.wrap:
             if self.tail + 1 + n > self.blocks:
                 if self.log_start + 1 + n > self.start:
-                    die("volume full")
-                self.wrap, self.tail = self.tail, self.log_start
-        elif self.tail + 1 + n > self.start:
+                    return False
+                if go:
+                    self.wrap, self.tail = self.tail, self.log_start
+            return True
+        return self.tail + 1 + n <= self.start
+
+    def append(self, kind, payload, hash):
+        n = (len(payload) + BLK - 1) // BLK
+        if not self.room(n, go=True):
             die("volume full")
         hdr = b"GSOBJECT" + struct.pack("<qqq", kind, len(payload), self.new_seq) + hash
         self.f.seek(self.tail * BLK)
-        self.f.write((hdr + sha(hdr)).ljust(BLK, b"\0") + payload.ljust(n * BLK, b"\0"))
+        self.f.write((hdr + sha(hdr) + struct.pack("<q", self.uid)).ljust(BLK, b"\0") + payload.ljust(n * BLK, b"\0"))
         ptr = (self.tail, len(payload), hash)
         self.tail += 1 + n
         return ptr
@@ -305,6 +344,7 @@ def compact(v, keep=None):
     chain = list(v.commits())                               # newest first
     if keep is not None:
         chain = chain[:keep]
+    v.head_record(C_PASS)                                   # what follows is copies, until the next head record
     new_root = copy_tree(v.root)
     parent = None
     for c in reversed(chain):                               # oldest kept first
@@ -318,6 +358,7 @@ def compact(v, keep=None):
     v.start = first[0] if first[0] is not None else v.tail
     if v.start < v.tail:
         v.wrap = 0                                          # the copies do not go round the end, so nothing does now
+    v.rec_need = True
     v.write_head()
 
 
@@ -353,6 +394,7 @@ def mkfs(path, size, policy):
     struct.pack_into("<qqq", boot, 16, 1, blocks, LOG_START)
     boot[40:48] = os.urandom(8)
     struct.pack_into("<Ii", boot, 48, *to_cdate(time.time()))
+    boot[56] = 1
     boot[510:512] = b"\x55\xaa"
     with open(path, "wb") as f:
         f.truncate(blocks * BLK)
@@ -360,11 +402,12 @@ def mkfs(path, size, policy):
         root_hash = sha(b"")                               # the empty root directory
         hdr = b"GSOBJECT" + struct.pack("<qqq", TREE, 0, 1) + root_hash
         f.seek(LOG_START * BLK)
-        f.write((hdr + sha(hdr)).ljust(BLK, b"\0"))
+        f.write((hdr + sha(hdr) + boot[40:48]).ljust(BLK, b"\0"))
         head = (b"GSHEAD\0\0" + struct.pack("<qq", 1, LOG_START + 1) + PTR.pack(LOG_START, 0, root_hash)
                 + PTR.pack(*NULL) + struct.pack("<qqq", policy, LOG_START, 0)).ljust(480, b"\0")
-        f.seek(1 * BLK)
-        f.write(head + sha(head))
+        for blk in (1, SPARE):
+            f.seek(blk * BLK)
+            f.write(head + sha(head))
     print(f"{path}: {blocks * BLK >> 20} MB GlassSea volume")
 
 
@@ -529,6 +572,7 @@ def cmd_rollback(v, a):
     if not newest or newest["root"][2] != v.root[2]:
         v.snapshot("before rollback", auto=True, write=False)   # so the rollback can be undone
     v.root = target
+    v.rec_need = True
     v.write_head()
     print(f"rolled back to {a.ref}")
 
@@ -553,7 +597,7 @@ def diff(v, a_ptr, b_ptr, prefix=""):
 
 def check(v, quiet=False):
     """Verify the whole volume. Returns a list of problems (empty = healthy)."""
-    errs, objs, addr, used = [], {}, v.start, 0
+    errs, objs, addr, used, recs = [], {}, v.start, 0, 0
     while addr != v.tail:                                   # 1. walk the log by headers
         if v.wrap and addr == v.wrap:                       #    (it may go round the end once)
             addr = v.log_start
@@ -574,7 +618,10 @@ def check(v, quiet=False):
                 raise Corrupt("contents do not match their hash")
         except (Corrupt, struct.error) as e:
             errs.append(f"block {addr}: {e}")
-        objs[addr] = (kind, size, h)
+        if kind == COMMIT and len(data) == BLK and struct.unpack_from("<q", data, 104)[0] & C_HEAD:
+            recs += 1                                       # a head record: nothing points at those
+        else:
+            objs[addr] = (kind, size, h)
         addr += 1 + (size + BLK - 1) // BLK
         used += 1 + (size + BLK - 1) // BLK
 
@@ -608,12 +655,218 @@ def check(v, quiet=False):
         kinds = [k for k, _, _ in objs.values()]
         print(f"{len(objs)} objects ({kinds.count(BLOB)} files, {kinds.count(TREE)} directories, "
               f"{kinds.count(COMMIT)} snapshots), {len(objs) - len(seen)} unreachable")
+        if recs:
+            print(f"{recs} head record(s)")
         print(f"{(used + v.log_start) * BLK >> 10} KB used of {(v.blocks * BLK) >> 10} KB; head seq {v.seq} in slot "
               f"{'A' if v.slot == 1 else 'B'}")
+        lost = [n for n, blk in (("A", 1), ("B", 2), ("spare", SPARE)) if not v.slots[blk]]
+        if lost and lost != ["spare"] and v.seq > 1:        # no spare: written before there was one; no B: just formatted
+            print("head copies that cannot be read: " + ", ".join(lost) + " (the next writes replace them)")
         for e in errs:
             print("ERROR:", e)
         print("volume is healthy" if not errs else f"{len(errs)} problem(s) found")
     return errs
+
+
+def recover(v, path, want=None, list_only=False):
+    """Rebuild the head from the log: for a volume none of whose three copies of
+    the head can be read. FORMAT.md section 9 says what the log tells and how."""
+    size = os.path.getsize(path) // BLK
+    if not v.boot_ok:                                       # the boot block went too: the volume is the whole file
+        v.blocks, v.log_start = size, LOG_START
+    v.blocks = min(v.blocks, size)
+
+    objs, addr = {}, v.log_start                            # 1. every whole object, wherever it is
+    while addr < v.blocks:
+        try:
+            kind, size, seq, h = v.header(addr)
+            n = (size + BLK - 1) // BLK
+            data = v._read(addr + 1, n)[:size]
+            if (kind not in (BLOB, TREE, COMMIT) or len(data) != size or (kind == TREE and size % 128)
+                    or (kind == COMMIT and size != BLK) or v.hash_of(kind, data) != h):
+                raise Corrupt
+        except (Corrupt, struct.error):
+            addr += 1
+            continue
+        objs[addr] = (kind, size, h, seq, data if kind != BLOB else None,
+                      struct.unpack_from("<q", v._read(addr, 1), 96)[0])
+        addr += 1 + n                                       # what is inside a file is not an object
+
+    # Objects of a volume that was here before the disk was formatted are
+    # still on it, wherever nothing has been written since. On a volume
+    # formatted to say so (byte 56 of the boot block), every object carries the
+    # volume's number, and those of other volumes are left out. With the boot
+    # block gone, the volume is the one most of the numbered objects are of,
+    # or the one the root directory asked for is of.
+    ids = [o[5] for o in objs.values() if o[5]]
+    uid = v.uid if v.boot_ok and v.stamped else None
+    if not v.boot_ok and ids:
+        uid = max(set(ids), key=ids.count)
+    if want:
+        named = [o[5] for o in objs.values() if o[0] == TREE and o[2].hex().startswith(want.lower()) and o[5]]
+        uid = named[0] if named else uid
+    if uid is not None and not list_only:
+        other = [a for a in objs if objs[a][5] != uid]
+        if other:
+            print(f"left out {len(other)} objects of other volumes that were on this disk")
+        for a in other:
+            del objs[a]
+    if not objs:
+        die("no GlassSea objects found")
+    has = lambda ptr, kind: objs.get(ptr[0], (0,))[0] == kind and objs[ptr[0]][1:3] == (ptr[1], ptr[2])
+
+    # 2. The log. It is unbroken, object after object, and the sequence numbers
+    #    in it never go down. So start from the newest object and walk back for
+    #    as long as both hold; at block 16, carry on from the far end of the
+    #    volume if the log went round. What is not on that walk is not in the
+    #    log: what a failed or interrupted write left past the log's end, where
+    #    it stays until written over, and whatever was freed before its start.
+    end = lambda a: a + 1 + (objs[a][1] + BLK - 1) // BLK
+    seq = lambda a: objs[a][3]
+    runs = []
+    for a in sorted(objs):
+        if runs and end(runs[-1][-1]) == a:
+            runs[-1].append(a)
+        else:
+            runs.append([a])
+    max_seq = top = max(map(seq, objs))
+    last = next(r for r in runs if any(seq(a) == top for a in r))
+    if want:                                                # the log the root asked for is in, if there are several
+        named = [r for r in runs for a in r if objs[a][0] == TREE and objs[a][2].hex().startswith(want.lower())]
+        if named:
+            last = max(named, key=lambda r: max(map(seq, r)))
+            top = max(map(seq, last))
+    log = []                                                # newest first
+
+    def back(run, i):
+        while i >= 0 and (not log or seq(run[i]) <= seq(log[-1])):
+            log.append(run[i])
+            i -= 1
+        return i < 0
+
+    if back(last, max(i for i, a in enumerate(last) if seq(a) == top)) and last[0] == v.log_start:
+        # The part before block 16 ends with the newest object, among those
+        # further up the volume, that is not newer than the one at block 16.
+        far = [(seq(a), a, r, i) for r in runs for i, a in enumerate(r) if a > log[0] and seq(a) <= seq(log[-1])]
+        if far:
+            _, _, r, i = max(far)
+            back(r, i)
+    out = len(objs) - len(log)
+    if out and not list_only:
+        print(f"left out {out} objects that are not in the log")
+        objs = {a: objs[a] for a in log}
+    order = log[::-1] if not list_only else sorted(objs, key=lambda a: (seq(a), a))
+    rank = {a: i for i, a in enumerate(order)}
+
+    def whole(ptr, seen):                                   # is everything under this directory there?
+        if ptr[0] in seen:
+            return True
+        if not has(ptr, TREE):
+            return False
+        seen.add(ptr[0])
+        return all(whole(e.ptr, seen) if e.is_dir else (e.addr in seen or has(e.ptr, BLOB) and not seen.add(e.addr))
+                   for e in v.parse_tree(objs[ptr[0]][4]))
+
+    trees = [a for a in order if objs[a][0] == TREE]
+    inner = {e.addr for a in trees for e in v.parse_tree(objs[a][4]) if e.is_dir}
+    tops = [a for a in trees if a not in inner]             # root directories: no directory holds them
+    commit = lambda a: dict(zip(("root", "parent", "flags"), (PTR.unpack_from(objs[a][4], 0),
+                            PTR.unpack_from(objs[a][4], 48), struct.unpack_from("<q", objs[a][4], 104)[0])))
+    commits = [a for a in order if objs[a][0] == COMMIT]
+    recs = [a for a in commits if commit(a)["flags"] & C_HEAD and whole(commit(a)["root"], set())]
+    snaps = [a for a in commits if not commit(a)["flags"] & C_HEAD]
+    ptr = lambda a: (a, objs[a][1], objs[a][2])
+
+    # 3. The newest head record says what the head was when something other
+    #    than a plain write moved it. Since then, each write's root directory
+    #    is the last one written, and each snapshot is the newest. Unless that
+    #    record is one written as a compaction pass began: then the pass never
+    #    finished, what follows it is copies the head never pointed at, and
+    #    the head is what the record says.
+    rec = recs[-1] if recs else None
+    since = rank[rec] if rec is not None else -1
+    if rec is not None and commit(rec)["flags"] & C_PASS and not list_only:
+        since = len(order)
+    cands = [ptr(a) for a in reversed(tops) if rank[a] > since and whole(ptr(a), set())]
+    if rec is not None:
+        cands.append(commit(rec)["root"])
+    names = lambda p: {e.name for e in v.parse_tree(objs[p[0]][4])}
+    # A write cut short leaves directories with no root above them. One of
+    # those shares no name with the root before it; a real root nearly always does.
+    while len(cands) > 1 and names(cands[1]) and not names(cands[0]) & names(cands[1]) and not want:
+        print(f"skipping directory {cands[0][2].hex()[:12]}: it does not look like a root directory")
+        cands.pop(0)
+    if list_only or want:
+        hits = []
+        for i, c in enumerate(cands + [ptr(a) for a in reversed(tops) if rank[a] < since and whole(ptr(a), set())]):
+            if list_only:
+                print(f"{c[2].hex()[:12]}  volume {objs[c[0]][5] & 0xFFFFFFFF:08x}  seq {objs[c[0]][3]:<6} "
+                      f"{' '.join(sorted(names(c)))[:50]}")
+            elif c[2].hex().startswith(want.lower()):
+                hits.append(c)
+        if list_only:
+            return
+        if not hits:
+            die(f"no root directory matches '{want}'; --list shows them")
+        cands = hits
+    if not cands:
+        die("no whole root directory found")
+    v.root = cands[0]
+
+    newer = [a for a in snaps if rank[a] > since]
+    v.commit, chain = NULL, 0
+    for c in ([ptr(a) for a in reversed(newer)] + ([commit(rec)["parent"]] if rec is not None else [])
+              + ([ptr(a) for a in reversed(snaps)] if rec is None else [])):
+        p, n, ok = c, 0, True                               # the newest snapshot whose history is whole
+        while p[0] and ok:
+            ok = has(p, COMMIT) and whole(commit(p[0])["root"], set())
+            if ok:
+                p, n = commit(p[0])["parent"], n + 1
+        if ok:
+            v.commit, chain = (c if c[0] else NULL), n
+            break
+    v.policy = commit(rec)["flags"] >> 8 & 0xFF if rec is not None else 0
+
+    # 4. The head's other fields: the log ends after the newest object and
+    #    starts at the oldest one still in use.
+    live = set()
+    whole(v.root, live)
+    p = v.commit
+    while p[0]:
+        live.add(p[0])
+        whole(commit(p[0])["root"], live)
+        p = commit(p[0])["parent"]
+    v.tail = end(log[0])
+    upper = [a for a in live if a >= v.tail]
+    v.start, v.wrap = (min(upper) if upper else min(live)), 0
+    if upper:
+        v.wrap = v.start
+        while v.wrap in objs:
+            v.wrap = end(v.wrap)
+        v.wrap = max(v.wrap, max(end(a) for a in upper))
+    v.seq = max([max_seq] + [s[1] for s in v.slots.values() if s])
+    v.new_seq, v.slot = v.seq + 1, 2
+
+    if not v.boot_ok:
+        boot = bytearray(BLK)
+        boot[0:3], boot[3], boot[8:16], boot[510:512] = b"\xeb\xfe\x90", 0x47, b"GLASSSEA", b"\x55\xaa"
+        struct.pack_into("<qqq", boot, 16, 1, v.blocks, v.log_start)
+        v.uid = uid if uid is not None else struct.unpack("<q", os.urandom(8))[0]
+        struct.pack_into("<q", boot, 40, v.uid)
+        struct.pack_into("<Ii", boot, 48, *to_cdate(time.time()))
+        boot[56] = uid is not None
+        v.f.seek(0)
+        v.f.write(boot)
+        print("boot block rebuilt.  If TempleOS booted from this volume, reinstall its kernel: GsKernelIns()")
+    v.write_head()                                          # slot A and the spare
+    v.write_head()                                          # slot B and the spare
+    v.slots = {blk: v._slot(blk) for blk in (1, 2, SPARE)}
+    print(f"head rebuilt: {len(names(v.root))} entries in the root directory, {chain} snapshot(s), "
+          f"policy {policy_name(v.policy)}" + ("" if rec is not None else " (not recorded: set it with 'policy')"))
+    if not check(v, quiet=True):
+        print("volume is healthy")
+    else:
+        print("the log has damage in it: 'check' lists it.  The files that can be read are there to copy out.")
 
 
 def main():
@@ -646,11 +899,21 @@ def main():
     cmd("policy", "?value")
     cmd("hist", "path")
     cmd("check")
+    s = cmd("recover"); s.add_argument("--list", action="store_true"); s.add_argument("--root", metavar="HASH")
+    s.add_argument("--force", action="store_true")
     cmd("compact").add_argument("--keep", type=int)
     cmd("info")
     a = p.parse_args()
     if a.c == "mkfs":
         return mkfs(a.vol, parse_size(a.size), parse_policy(a.policy))
+    if a.c == "recover":
+        v = Volume(a.vol, write=not a.list, need_head=False)
+        if any(v.slots.values()) and v.boot_ok and not a.force and not a.list:
+            die("a copy of the head can be read: the volume mounts as it is.  (--force rebuilds it anyway.)")
+        try:
+            return recover(v, a.vol, a.root, a.list)
+        finally:
+            v.f.close()
     v = Volume(a.vol, write=a.c in ("put", "rm", "snap", "rollback", "policy", "compact"))
     try:
         if a.c == "ls":
@@ -663,6 +926,7 @@ def main():
         elif a.c == "policy":
             if a.value:
                 v.policy = parse_policy(a.value)
+                v.rec_need = True
                 v.write_head()
             print(policy_name(v.policy))
         elif a.c == "compact":

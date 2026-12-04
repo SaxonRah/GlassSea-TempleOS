@@ -30,7 +30,6 @@ can read in a hex dump.
 - Partial file writes (`FOpen`/`FBlkWrite`). Files are written whole, which is
   how nearly all TempleOS code already writes them.
 - Hard links, permissions, or anything else RedSea does not have.
-- Rebuilding a head when both head slots are lost (section 9).
 
 ## 2. Conventions
 
@@ -47,11 +46,13 @@ can read in a hex dump.
 ## 3. Volume layout
 
     block 0        boot block      written once at format time
-    block 1        head slot A     the only blocks that are ever rewritten
-    block 2        head slot B
+    block 1        head slot A     these two and the spare are the only
+    block 2        head slot B     blocks that are ever rewritten
     block 3        boot record     only on a volume TempleOS boots from (section 10)
     block 4        kernel table    likewise
-    blocks 5-15    reserved
+    blocks 5-7     reserved
+    block 8        spare head      a third copy of the head
+    blocks 9-15    reserved
     block 16 ...   the log         objects, appended one after another
     ... tail       free space
 
@@ -84,7 +85,8 @@ against `hash`.
 | 32     | 8    | `log_start` | 16                                           |
 | 40     | 8    | `unique_id` | Random, set at format time                   |
 | 48     | 8    | `created`   | `CDate`                                      |
-| 56     | 34   | reserved    |                                              |
+| 56     | 1    | `stamped`   | 1: every object header has its `volume` field set |
+| 57     | 33   | reserved    |                                              |
 | 90     | 420  | boot code   | On a volume TempleOS boots from (section 10) |
 | 510    | 2    | `sig2`      | `0xAA55`                                     |
 
@@ -97,7 +99,7 @@ does *not* hold the current head.
 | Offset | Size | Field    | Meaning                                           |
 |-------:|-----:|----------|---------------------------------------------------|
 | 0      | 8    | `magic`  | `"GSHEAD\0\0"`                                    |
-| 8      | 8    | `seq`    | Increases by one with every head update           |
+| 8      | 8    | `seq`    | Goes up with every head update (by one, or by more after a write was abandoned: section 9) |
 | 16     | 8    | `tail`   | First free block of the log                       |
 | 24     | 48   | `root`   | Pointer to the current root directory             |
 | 72     | 48   | `commit` | Pointer to the newest snapshot (null if none)     |
@@ -107,8 +109,20 @@ does *not* hold the current head.
 | 144    | 336  | reserved |                                                   |
 | 480    | 32   | `check`  | SHA-256 of bytes 0 to 479 of this block           |
 
-**Mounting:** read both slots, discard any whose `check` is wrong, and use the
-one with the larger `seq`. If neither is valid the volume is not mountable.
+### The spare head (block 8)
+
+Slots A and B are neighbours. On a disk whose real sectors are 4096 bytes
+they are in the same one, and what damages one can damage the other. So every
+head update is written a second time, the same 512 bytes, to block 8, which
+is in the next such sector. Slot first, then the spare.
+
+A volume written before the spare existed has zeros there, which is not a
+valid head. Code from then ignores block 8 and leaves an old head in it; that
+does no harm, because the newest valid copy is the one used.
+
+**Mounting:** read the two slots and the spare, discard any whose `check` is
+wrong, and use the one with the largest `seq`. If none is valid the volume is
+not mountable until the head is rebuilt from the log (section 9, "Recovery").
 
 ## 6. Objects
 
@@ -123,10 +137,16 @@ object starts immediately after.
 | 0      | 8    | `magic`     | `"GSOBJECT"`                                    |
 | 8      | 8    | `type`      | 1 = blob, 2 = tree, 3 = commit                  |
 | 16     | 8    | `size`      | Payload size in bytes                           |
-| 24     | 8    | `seq`       | The head `seq` this object was written under    |
+| 24     | 8    | `seq`       | Higher than the head's `seq` when it was written; never lower than an earlier object's |
 | 32     | 32   | `hash`      | Hash of the object                              |
 | 64     | 32   | `hdr_check` | SHA-256 of bytes 0 to 63 of this block          |
-| 96     | 416  | reserved    |                                                 |
+| 96     | 8    | `volume`    | The boot block's `unique_id` (0: not recorded)  |
+| 104    | 408  | reserved    |                                                 |
+
+`volume` is there for recovery (section 9): formatting does not wipe the
+disk, so objects of whatever volume was there before lie in the free space
+until something is written over them. It is outside `hdr_check`, was
+reserved before it existed, and nothing else reads it.
 
 The payload starts at block `addr + 1` and is contiguous. A file's data can be
 handed to a loader as "N blocks starting here", exactly as with RedSea.
@@ -182,7 +202,7 @@ A commit is a named snapshot. The payload is one block:
 | 0      | 48   | `root`     | Pointer to the root tree being snapshotted      |
 | 48     | 48   | `parent`   | Pointer to the previous commit (null for first) |
 | 96     | 8    | `datetime` | `CDate`                                         |
-| 104    | 8    | `flags`    | Bit 0: made automatically                       |
+| 104    | 8    | `flags`    | Bit 0: made automatically. Bits 1, 2 and 8-15: head records (section 9) |
 | 112    | 144  | `name`     | Zero-terminated label, free text                |
 | 256    | 256  | `note`     | Zero-terminated text on what the snapshot is for |
 
@@ -209,7 +229,7 @@ only serves the boot drive until the library has loaded, does not.
 1. Append the blob.
 2. For each directory from the file's parent up to the root, append a new tree
    that is the old one with the changed entry replaced.
-3. Write a new head (`root` = new root tree, `tail` advanced, `seq` + 1) to the
+3. Write a new head (`root` = new root tree, `tail` advanced, `seq` raised) to the
    slot not currently in use.
 
 If the new bytes hash to the same value as the entry being replaced, nothing is
@@ -334,9 +354,75 @@ Checking walks the log from `start` to `tail` by headers (going round at
 from every commit to confirm that each pointer lands on an object with the
 right hash.
 
-**Recovery** (not implemented): if both head slots are lost, the log still
-holds everything. A tool could scan for the commit or root tree with the
-highest `seq` and rebuild a head from it.
+### Recovery
+
+If no copy of the head can be read, the log still holds everything, and
+`glasssea.py recover` rebuilds a head from it. It reads every block from 16
+to the end and keeps each object whose header and contents match their
+hashes (and whose `volume` is this volume's: see below).
+
+**Which objects are the log.** The log is unbroken, object after object, and
+`seq` never goes down along it. Recovery starts at the object with the
+highest `seq` (the last such one in its run of objects) and walks backwards
+for as long as both hold. If that reaches block 16 the log may have gone
+round: the walk carries on from the object further up the volume with the
+highest `seq` not above block 16's. Everything else is left out: what was
+freed before `start`, and what a failed or interrupted write left past
+`tail`. Two things keep that second kind apart from the log. After a write
+is undone, and when a volume is mounted for writing and the block at `tail`
+holds an object of this volume, `seq` is moved past the abandoned objects'
+number, so what is written next never shares it. And the walk ends where
+`seq` would go up.
+
+**Which directory is the root.** A root is a tree no other tree points at. A
+plain write, delete or batch leaves its new root as the last such tree in the
+log, so after plain writes the newest one is the head's. The newest commit is
+the head's `commit` in the same way.
+
+Three things move the head without that being true: a rollback (the root is
+an old tree again), compaction (every snapshot's root is copied, in another
+order) and a change of policy (nothing is appended at all). Each of them
+therefore appends a **head record** before it writes the head: an object of
+type 3 with bit 1 of `flags` set, `root` and `parent` holding the head's
+`root` and `commit`, bits 8-15 of `flags` holding the policy, and the name
+`head`. Nothing points at a head record. It is not a snapshot, is not listed
+as one, and compaction leaves it behind. Recovery starts from the newest head
+record and applies the rule above to what was written after it.
+
+A compaction pass appends a head record as it begins, too, with bit 2 of
+`flags` set as well: the head as it is before the pass. If that is the
+newest record, the pass did not finish; what follows it is copies the head
+never pointed at, and the head is what the record says.
+
+Code from before head records existed checks one as a healthy snapshot that
+nothing points at. A volume that has never had one written (or that such
+code has compacted since) is recovered by the rule for plain writes alone,
+with the policy set to manual.
+
+**The head's other fields.** `tail` is the block after the newest object in
+the log. `start` is the oldest object still in use, and `wrap` follows from
+the two. `seq` is higher than any found.
+
+**What can differ from the head that was lost.** If a write was cut short and
+the head was lost as well, the write's objects are the newest in the log.
+When all of them were written, recovery gives the state that write was
+making. When its root was not, its directories have no root above them, and
+recovery passes over a newest directory that shares no name with the root
+before it. `recover --list` shows every root directory found, newest first,
+and `recover --root HASH` uses the one named.
+
+**Other volumes' objects.** When the boot block says `stamped`, only objects
+whose `volume` is the boot block's `unique_id` are used. A volume formatted
+before that field existed is not `stamped`, and everything found is taken to
+be its own; if the disk held another volume before it, `recover` may find
+nothing whole or the wrong files, and `--root` then also chooses which
+volume's log is used.
+
+When block 0 has been lost with the heads, recovery writes a new one, taking
+the volume to be the whole file it was given, and to be the one most of the
+objects found belong to. If the disk held another volume before, that may be
+the wrong one: `--list` shows which volume each root directory is of, and
+`--root` settles it. The boot code is not rebuilt.
 
 ## 10. Booting
 

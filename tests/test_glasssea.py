@@ -34,10 +34,31 @@ class Case(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
         return r.stdout
 
-    def healthy(self):
+    def healthy(self, recovers=True):
         out = self.run_ok("check", self.vol).decode()
         self.assertIn("volume is healthy", out)
+        if recovers:
+            self.recovers()
         return out
+
+    def recovers(self, wipe=(1, 2, 8)):
+        """With every copy of the head gone, recover must rebuild the same one."""
+        want, copy = self.state(), os.path.join(self.dir.name, "copy.gs")
+        with open(self.vol, "rb") as f, open(copy, "wb") as g:
+            g.write(f.read())
+            for blk in wipe:
+                g.seek(blk * BLK)
+                g.write(bytes(BLK))
+        if 0 not in wipe:
+            self.assertIn(b"recover", self.run_gs("ls", copy).stderr)      # it does not mount
+        out = self.run_ok("recover", copy).decode()
+        self.assertIn("volume is healthy", out)
+        got = gs.Volume(copy)
+        got.f.close()
+        self.assertEqual((got.root, got.commit, got.policy), (want.root, want.commit, want.policy), out)
+        self.assertEqual(self.run_ok("ls", copy, "-r"), self.run_ok("ls", self.vol, "-r"))
+        self.assertGreater(got.seq, want.seq)
+        return copy
 
     def state(self):
         v = gs.Volume(self.vol)
@@ -105,10 +126,141 @@ class Case(unittest.TestCase):
         self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "B.HC")
         newest = self.state().slot
         self.poke(newest * BLK + 100, b"\xff\xff\xff\xff")           # damage the newest head slot
+        self.assertIn("B.HC", self.run_ok("ls", self.vol).decode())   # the spare copy has it
+        self.assertIn("cannot be read: " + "AB"[newest - 1], self.healthy())
+        self.poke(8 * BLK + 100, b"\xff\xff\xff\xff")                # and the spare: the head before it
         names = self.run_ok("ls", self.vol).decode()
         self.assertIn("A.HC", names)
         self.assertNotIn("B.HC", names)
+        self.healthy(recovers=False)                                  # (recover would find B.HC: it was written)
+
+    def test_spare_head_alone_mounts_and_writes_heal(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        want = self.state()
+        self.poke(1 * BLK, os.urandom(2 * BLK))                       # both slots, as one bad 4K sector would
+        got = self.state()
+        self.assertEqual((got.root, got.commit, got.seq), (want.root, want.commit, want.seq))
+        self.assertIn("cannot be read: A, B", self.healthy())
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "More.HC")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Most.HC")
+        self.assertNotIn("cannot be read", self.healthy())
+
+    def test_recover_after_rollback_policy_and_compaction(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Two.HC")
+        self.run_ok("snap", self.vol, "two")
+        self.run_ok("rollback", self.vol, "one")                      # the head is an old directory again
         self.healthy()
+        self.run_ok("policy", self.vol, "on-boot")
+        self.healthy()
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Three.HC")
+        self.healthy()
+        self.run_ok("compact", self.vol, "--keep", "1")               # everything is copied, in another order
+        self.healthy()
+        self.run_ok("rm", self.vol, "Three.HC")
+        self.run_ok("rm", self.vol, "Sub")
+        self.healthy()
+
+    def test_recover_rebuilds_the_boot_block(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        copy = self.recovers(wipe=range(16))                          # the start of the volume overwritten
+        self.assertEqual(self.run_ok("cat", copy, "Sub/Note.TXT"), b"note")
+        self.run_ok("put", copy, os.path.join(self.src, "Hello.HC"), "After.HC")
+        self.assertIn("volume is healthy", self.run_ok("check", copy).decode())
+
+    def test_recover_passes_over_a_write_cut_short(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        want = self.state()
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Sub/Deep/New.HC")
+        self.poke(self.state().root[0] * BLK, bytes(BLK))             # as if the new root was never written
+        for blk in (1, 2, 8):
+            self.poke(blk * BLK, bytes(BLK))
+        out = self.run_ok("recover", self.vol).decode()
+        self.assertIn("does not look like a root directory", out)
+        self.assertEqual(self.state().root[2], want.root[2])
+        listed = self.run_ok("recover", self.vol, "--list").decode()
+        self.assertIn(want.root[2].hex()[:12], listed)
+        self.assertIn(b"mounts as it is", self.run_gs("recover", self.vol).stderr)   # nothing to do now
+
+    def test_recover_leaves_out_what_was_on_the_disk_before_a_format(self):
+        self.fill(3, 300000)                                          # an old volume, well used
+        old = self.state()
+        with open(self.vol, "rb") as f:
+            image = bytearray(f.read())
+        self.run_ok("mkfs", self.vol, "--size", "8M")                 # a new one over it; mkfs starts a new file,
+        new = self.state()
+        with open(self.vol, "r+b") as f:                              # so put the old objects back where
+            f.seek(32 * BLK)                                          # nothing new has been written
+            f.write(image[32 * BLK:])
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "New.HC")
+        self.assertGreater(old.seq, self.state().seq)                 # the old ones look newer
+        copy = self.recovers()
+        self.assertEqual(self.run_ok("ls", copy).decode().split()[4::5], ["New.HC"])
+        self.assertNotEqual(new.uid, old.uid)
+        want = self.state()
+        self.poke(0, bytes(16 * BLK))                                 # with the boot block gone too, the volume
+        listed = self.run_ok("recover", self.vol, "--list").decode()  # cannot be known; the list shows both,
+        self.assertIn(f"volume {new.uid & 0xFFFFFFFF:08x}", listed)
+        self.assertIn(f"volume {old.uid & 0xFFFFFFFF:08x}", listed)
+        self.run_ok("recover", self.vol, "--root", want.root[2].hex()[:12])   # and naming a root settles it
+        got = self.state()
+        self.assertEqual((got.root, got.uid), (want.root, want.uid))
+        self.assertEqual(self.run_ok("ls", self.vol).decode().split()[4::5], ["New.HC"])
+        self.assertIn("volume is healthy", self.run_ok("check", self.vol).decode())
+
+    def heads(self, put=None):
+        with open(self.vol, "r+b") as f:
+            if put:
+                f.write(put)
+            f.seek(0)
+            return f.read(16 * BLK)
+
+    def test_recover_after_a_compaction_cut_short(self):
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one")
+        self.fill(3, 100000)
+        self.run_ok("snap", self.vol, "two")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Later.HC")
+        want, before = self.state(), self.heads()
+        self.run_ok("compact", self.vol)
+        done = self.state()
+        self.heads(before)                                           # every copy made, the head never written
+        self.assertEqual(self.state().root, want.root)
+        self.poke((done.tail - 2) * BLK, bytes(BLK))                  # and the record that ends the pass not there
+        self.recovers()                                               # either: the copies are not the head
+        with open(self.vol, "r+b") as f:
+            for blk in (1, 2, 8):
+                f.seek(blk * BLK)
+                f.write(bytes(BLK))
+        self.run_ok("recover", self.vol)
+        self.assertEqual(self.state().root, want.root)
+
+    def test_recover_after_an_interrupted_write_and_another_write(self):
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "First.HC")
+        before = self.heads()
+        os.makedirs(os.path.join(self.src, "New"))
+        self.write("New/A.BIN", os.urandom(3000))
+        self.write("New/B.TXT", "short")
+        self.run_ok("put", self.vol, os.path.join(self.src, "New"), "/")       # A, B, the root: one write,
+        self.heads(before)                                                    # and its head never arrived
+        cut = self.state()
+        self.run_ok("put", self.vol, os.path.join(self.src, "New", "A.BIN"), "A.BIN")   # lands exactly on its start
+        self.assertGreater(self.state().seq, cut.seq + 1)                     # numbered past what was left there
+        self.healthy()
+        self.assertEqual(self.run_ok("ls", self.vol).decode().split()[4::5], ["A.BIN", "First.HC"])
+
+    def test_recover_can_be_told_which_root(self):
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "A.HC")
+        old = self.state().root[2]
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "B.HC")
+        for blk in (1, 2, 8):
+            self.poke(blk * BLK, bytes(BLK))
+        self.run_ok("recover", self.vol, "--root", old.hex()[:10])
+        self.assertEqual(self.state().root[2], old)
+        self.assertNotIn("B.HC", self.run_ok("ls", self.vol).decode())
 
     def test_garbage_past_tail_is_ignored(self):
         self.run_ok("put", self.vol, self.src, "/")

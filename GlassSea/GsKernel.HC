@@ -374,7 +374,8 @@ Bool GsKInit(CDrv *dv)
 {//Called for a partition of type MBR_PT_GLASSSEA while drives are mounted.
 //If it holds a volume, make the drive readable.
   CGsKBoot *boot=MAlloc(BLK_SIZE);
-  CGsKHead *a=MAlloc(BLK_SIZE),*b=MAlloc(BLK_SIZE),*best=NULL;
+  CGsKHead *a=MAlloc(BLK_SIZE),*b=MAlloc(BLK_SIZE),*sp=MAlloc(BLK_SIZE),
+	*best=NULL;
   BlkRead(dv,boot,dv->drv_offset,1);
   if (!MemCmp(boot->magic,"GLASSSEA",8) && boot->signature==0x47 &&
 	boot->sig2==0xAA55 && boot->version==1) {
@@ -384,6 +385,9 @@ Bool GsKInit(CDrv *dv)
       best=a;
     if (GsKHeadOk(b) && (!best || b->seq>best->seq))
       best=b;
+    BlkRead(dv,sp,dv->drv_offset+8,1);	//The spare copy
+    if (GsKHeadOk(sp) && (!best || sp->seq>best->seq))
+      best=sp;
     if (best) {
       dv->spc=1;
       dv->root_clus=best->root.addr;
@@ -404,5 +408,6 @@ Bool GsKInit(CDrv *dv)
   Free(boot);
   Free(a);
   Free(b);
+  Free(sp);
   return best!=NULL;
 }

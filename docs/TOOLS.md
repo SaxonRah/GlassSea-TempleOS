@@ -66,6 +66,14 @@ a GlassSea partition of a VM, copy it out first:
 
 Any volume TempleOS writes must pass `check`; the tests hold it to that.
 
+If a volume will not mount because no copy of its head can be read:
+
+    python glasssea.py recover gs.img                 # rebuild the head from the log
+    python glasssea.py recover gs.img --list          # or look at the root directories found,
+    python glasssea.py recover gs.img --root 3f9a12   # and choose one
+
+[FORMAT.md](FORMAT.md), section 9, says how it decides.
+
 ## kpatch.py: the kernel patch
 
     python kpatch.py TempleOS.ISO build/kpatch

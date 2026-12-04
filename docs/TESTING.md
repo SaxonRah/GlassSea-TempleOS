@@ -8,6 +8,9 @@ by hand:
     python -m unittest discover tests
 
 `tests/test_glasssea.py`: the reference implementation against itself. No VM.
+After nearly every step it also wipes every copy of the head from a copy of
+the volume and has `glasssea.py recover` rebuild it, which must give back
+the head that was wiped.
 
 ## Guest tests
 
@@ -19,8 +22,8 @@ the repository's copy of the library first, so it tests your checkout.
 
 | Part | What it checks |
 | --- | --- |
-| read | The guest reads a volume made on the host and must report the same hashes and files; `GsCheck` on that volume and on three copies damaged in different ways must count what `glasssea.py check` counts |
-| write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check` |
+| read | The guest reads a volume made on the host and must report the same hashes and files; `GsCheck` on that volume and on three copies damaged in different ways must count what `glasssea.py check` counts; a copy with both head slots overwritten must mount from the spare |
+| write | The guest formats and changes volumes; the host pulls them out and runs `glasssea.py check`, then wipes the head copies and runs `glasssea.py recover`, which must rebuild the same head (this is done for every volume pulled out in the parts below too) |
 | drive | The guest mounts a volume as a drive letter and uses it through `Copy`, `Del`, `FileRead`, `ExeFile` and so on; reads snapshots through `/.snap` and is refused writes there; `GsDiffFile`; `GsHist` against `glasssea.py hist`; that `GsBrowse` runs |
 | partition | The guest uses a GlassSea partition, and the host checks the partition itself |
 | stress (`--stress`) | Limits on names and sizes, a file against a directory of the same name, 1500 files in one directory, deep directories, a 6 MB file, four tasks writing while a fifth takes snapshots, 300 snapshots of one file, and a 3 MB volume filled, emptied and compacted eight times |
@@ -38,8 +41,10 @@ installed from the disc that is `--scratch D --part C`.
 deletes, snapshots, rolls back and compacts a small volume without pause.
 The host pauses the VM at random moments, copies the volume out exactly as
 it is on the disk, and runs `glasssea.py check` on it: every such moment
-must be a valid volume. `--mb 4` makes the volume small enough to be full
-most of the time, which is where compaction has to work in parts.
+must be a valid volume. Then the head copies are wiped from that copy and
+`glasssea.py recover` must make a valid volume of it again. `--mb 4` makes
+the volume small enough to be full most of the time, which is where
+compaction has to work in parts.
 
 ## Disc test
 

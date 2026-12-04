@@ -93,7 +93,7 @@ def main():
         time.sleep(3)
 
     q = vm.Qmp()
-    seqs, bad = [], 0
+    seqs, bad, same = [], 0, 0
     for i in range(args.stops):
         time.sleep(rnd.choice([0.05, 0.2, 0.5, 1.0, 2.0, 3.5]) * rnd.random() + 0.02)
         q.cmd("stop")
@@ -112,6 +112,24 @@ def main():
             v = gs.Volume(img)
             seqs.append(v.seq)
             v.f.close()
+            # The same stop with every copy of the head lost as well: "recover" must
+            # make a volume that passes check out of what is in the log. It is the
+            # head that was lost, unless the stop came between a write's objects
+            # and its head; then it can be the state that write was making.
+            with open(img, "r+b") as f:
+                for blk in (1, 2, gs.SPARE):
+                    f.seek(blk * 512)
+                    f.write(bytes(512))
+            out = tool("glasssea.py", "recover", img, check=False)
+            text = out.stdout.decode(errors="replace") + out.stderr.decode(errors="replace")
+            if out.returncode or "volume is healthy" not in text:
+                bad += 1
+                shutil.copy(img, img + ".recovered")
+                print(f"stop {i}: with the head lost, recover did not rebuild a valid volume ({img}.recovered):\n{text}")
+            else:
+                r = gs.Volume(img)
+                r.f.close()
+                same += (r.root, r.commit, r.policy) == (v.root, v.commit, v.policy)
             if not args.keep:
                 os.remove(img)
     del q
@@ -123,6 +141,8 @@ def main():
               f"{final[3]} deletes, {final[4]} snapshots, {final[5]} compactions ({final[6]} refused), "
               f"{final[7]} rollbacks")
     print(f"{args.stops} stops, {len(set(seqs))} different states of the volume seen, {bad} of them not valid")
+    print(f"with every copy of the head wiped as well, recover rebuilt a valid volume each time, "
+          f"{same} of {len(seqs)} times with exactly the head that was wiped")
     if bad:
         sys.exit("FAIL")
     if len(set(seqs)) < min(args.stops, 10) // 2:
