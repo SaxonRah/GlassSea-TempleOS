@@ -185,20 +185,14 @@ Bool GsBootable(CGsVol *v)
   return res;
 }
 
-public Bool GsBootCodeIns(CGsVol *v)
-{//Put the boot code above into the volume's first block, pointed at the
-//kernel file /Kernel.BIN.C where it is now. Call after anything that
-//writes or moves that file.
-  CGsEntry e;
+U0 GsBootCodeAt(CGsVol *v,CGsEntry *kern)
+{//Put the boot code above into the volume's first block, pointed at a
+//kernel: the blob a directory entry leads to.
   U8 *blk,*src=GBHD_CODE;
   U16 *cnt=GBHD_BLK_CNT;
   I64 *lba=GBHD_DAP_BLK,*tbl=GBHD_TBL_BLK,i;
-  if (!v->pdv || !GsFind(v,"/" KERNEL_BIN_C,&e) || (e.attr&RS_ATTR_DIR)) {
-    "GlassSea: no /" KERNEL_BIN_C " on this partition\n";
-    return FALSE;
-  }
-  *cnt=(e.size+511)>>9;
-  *lba=v->base+e.addr+1;	//A file's data follows its header block
+  *cnt=(kern->size+511)>>9;
+  *lba=v->base+kern->addr+1;	//A file's data follows its header block
   *tbl=v->base+GS_KT_BLK;
   blk=MAlloc(512);
   GsBlkRead(v,blk,0,1);
@@ -212,6 +206,17 @@ public Bool GsBootCodeIns(CGsVol *v)
       blk[offset(CFAT32Boot.code)+i]=0;
   GsBlkWrite(v,blk,0,1);
   Free(blk);
+}
+
+public Bool GsBootCodeIns(CGsVol *v)
+{//Point the volume's boot code at the kernel file /Kernel.BIN.C where it
+//is now. Call after anything that writes or moves that file.
+  CGsEntry e;
+  if (!v->pdv || !GsFind(v,"/" KERNEL_BIN_C,&e) || (e.attr&RS_ATTR_DIR)) {
+    "GlassSea: no /" KERNEL_BIN_C " on this partition\n";
+    return FALSE;
+  }
+  GsBootCodeAt(v,&e);
   return TRUE;
 }
 

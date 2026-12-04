@@ -52,9 +52,15 @@ the installed system:
    and rebuilt. The next boot must hang; the one after must be running the
    previous kernel, name the changed source file in its report, and
    `GsRestore` must bring the source back from a snapshot.
-7. The rescue system boots and can use the GlassSea drive.
+7. **Booting a snapshot once.** `GsBootOnce("installed")`: the next boot must
+   be running the first snapshot's files and its kernel, refuse writes, and
+   leave the head on disk exactly as it was; the boot after must be the
+   current system. Then the same with the snapshot whose kernel hangs: that
+   boot hangs, and the next must be the current system, with nothing taken
+   for a failed kernel install.
+8. The rescue system boots and can use the GlassSea drive.
 
-`--quick` leaves out 3 to 6. The "GlassSea only" layout has no FAT32 drive
+`--quick` leaves out 3 to 7. The "GlassSea only" layout has no FAT32 drive
 for the guest tests' result files, so it is checked by booting it and
 inspecting the volume from the host.
 

@@ -52,7 +52,9 @@ class CGsKBootRec
   I64	pending,boots;
   CGsKPtr good_root,try_root;
   CDate	last_ok;
-  U8	reserved[352],check[32];
+  I64	once;	//1: the next boot runs once_root, once. 2: the last boot to start did
+  CGsKPtr once_root;
+  U8	once_name[64],reserved[232],check[32];
 };
 
 class CGsKBoot
@@ -305,24 +307,47 @@ I64 GsKBootRoot(CDrv *dv,CGsKHead *head)
 //have changed since the last boot that did, use that last good root
 //instead of the newest one. GsDrv.HC makes the roll-back permanent, and
 //reports it, when it loads.
+//
+//gs_boot_fallback says which it was: 1 the newest files, 2 the last good
+//ones, 4 a snapshot asked for with GsBootOnce(). (3: GsBootOk() has run.)
   CGsKBootRec *rec=MAlloc(BLK_SIZE);
+  U32 *tbl=MAlloc(BLK_SIZE);
   U8 sum[32];
   I64 res=head->root.addr;
   gs_boot_fallback=1;
   BlkRead(dv,rec,dv->drv_offset+3,1);
   GsKSha256(rec,480,sum);
   if (!MemCmp(rec->magic,"GSBOOT",6) && !MemCmp(sum,rec->check,32)) {
-    if (rec->pending && rec->good_root.addr &&
-	  MemCmp(rec->good_root.hash,head->root.hash,32)) {
-      res=rec->good_root.addr;
-      gs_boot_fallback=2;
-    } else {
-      rec->pending=1;
-      MemCpy(&rec->try_root,&head->root,sizeof(CGsKPtr));
+    if (rec->once==1) {
+//GsBootOnce() asked for a boot that runs a snapshot. Note at once that the
+//request has been used, so that whatever happens the boot after this is a
+//normal one. It is this boot if the boot code loaded the kernel its block
+//points at, which GsBootOnce() made the snapshot's (state 1 in the kernel
+//table, block 4). If it loaded the last good kernel instead (state 2), the
+//snapshot's kernel was tried and never got here: carry on as usual.
+      rec->once=2;
       GsKSha256(rec,480,rec->check);
       BlkWrite(dv,rec,dv->drv_offset+3,1);
+      BlkRead(dv,tbl,dv->drv_offset+4,1);
+      if (tbl[0]=='GSKT' && tbl[1]&0xFFFF==1 && rec->once_root.addr) {
+	res=rec->once_root.addr;	//This boot is not judged: pending stays
+	gs_boot_fallback=4;
+      }
+    }
+    if (gs_boot_fallback!=4) {
+      if (rec->pending && rec->good_root.addr &&
+	    MemCmp(rec->good_root.hash,head->root.hash,32)) {
+	res=rec->good_root.addr;
+	gs_boot_fallback=2;
+      } else {
+	rec->pending=1;
+	MemCpy(&rec->try_root,&head->root,sizeof(CGsKPtr));
+	GsKSha256(rec,480,rec->check);
+	BlkWrite(dv,rec,dv->drv_offset+3,1);
+      }
     }
   }	//No record yet: GsDrv.HC writes the first one after a good boot.
+  Free(tbl);
   Free(rec);
   return res;
 }

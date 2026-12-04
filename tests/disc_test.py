@@ -30,7 +30,10 @@ Recovery tests (rescue layout, unless --quick):
      reboot: it hangs. Reboot again: the boot code must load the previous
      kernel, the report must name the changed source file, and GsRestore
      must bring that file back from the snapshot.
-  9. Boot the rescue system on D and check it can use the GlassSea drive.
+  9. (numbered 10 and 11 in the output) GsBootOnce: boot the first snapshot
+     once, read-only, with its own kernel, then the current system again;
+     then the same with the snapshot whose kernel hangs.
+ 12. Boot the rescue system on D and check it can use the GlassSea drive.
 """
 import argparse, functools, os, random, struct, subprocess, sys, time
 
@@ -85,16 +88,34 @@ def cat_c(name, at=None):
     return r.stdout if r.returncode == 0 else None
 
 
-def guest(code, what, timeout=120):
-    """Run HolyC in the guest. @DONE@ in it writes a marker to C:/Tmp (on GlassSea); wait for that."""
-    tag = str(random.randrange(1 << 30))
-    tool("vm.py", "type", code.replace("@DONE@", f'FileWrite("C:/Tmp/GsMark.TXT","{tag}",{len(tag)});') + "\\n")
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        time.sleep(4)
-        if (cat_c("Tmp/GsMark.TXT") or b"").decode(errors="replace").strip() == tag:
-            return
+def run_guest(code, what, timeout, drive, mark):
+    """Type HolyC into the guest and wait for it to write a marker file. @DONE@ in the code
+    stands for writing it. A mistyped line leaves TempleOS at its prompt with no marker: when
+    the screen has gone quiet without one, the line is typed again."""
+    for attempt in range(3):
+        tag = str(random.randrange(1 << 30))
+        tool("vm.py", "type", code.replace("@DONE@", f'FileWrite("{drive}:/{mark}","{tag}",{len(tag)});') + "\\n")
+        deadline, seen = time.time() + timeout, []
+        while time.time() < deadline:
+            time.sleep(4)
+            if drive == "C":
+                got = cat_c(mark)
+            else:
+                r = tool("redsea.py", "cat", "vm", mark, "--drive", drive, check=False)
+                got = r.stdout if r.returncode == 0 else None
+            if (got or b"").decode(errors="replace").strip() == tag:
+                return
+            q = vm.Qmp()                              # one connection at a time: vm.py needs it too
+            quiet = vm.idle(q, seen)
+            del q
+            if quiet:
+                break
     fail(what)
+
+
+def guest(code, what, timeout=120):
+    """Run HolyC in the guest; the marker goes to C:/Tmp, on GlassSea."""
+    run_guest(code, what, timeout, "C", "Tmp/GsMark.TXT")
 
 
 def state():
@@ -140,6 +161,59 @@ def reset_and_pick_c(q):
                 break
     vm.settle(q, 1.5, 60)
     q.keys(["1"])
+
+
+def guest_d(code, what, timeout=120):
+    """As guest(), for when C cannot be written: the marker goes to D:/Home, which is FAT32."""
+    run_guest(code, what, timeout, "D", "Home/GsMark.TXT")
+
+
+def on_disk():
+    """What a boot that writes nothing must leave alone: the head's sequence number, tail and root."""
+    path = os.path.join(WORK, "headC.gs")
+    tool("redsea.py", "raw", "vm", path, "--drive", "C", "--blocks", "16")
+    v = gs.Volume(path)
+    v.f.close()
+    return v.seq, v.tail, v.root[2]
+
+
+def boot_once():
+    """After recovery(): the current kernel has GsKProbe, the "installed" snapshot's has not."""
+    guest('FileWrite("C:/Home/OnceProbe.TXT","now",3);if (GsBootOnce("installed")) @DONE@', "GsBootOnce failed")
+    before = on_disk()
+    tool("vm.py", "boot", "--drive", "C")
+    guest_d('if (gs_once && !FileFind("C:/Home/OnceProbe.TXT") && '
+            '!HashFind("GsKProbe",adam_task->hash_table,-1) && '
+            '!FileWrite("C:/Home/X.TXT","x",1) && !FileFind("C:/Home/X.TXT")) @DONE@',
+            "the boot after GsBootOnce is not running the snapshot's files and kernel read-only")
+    shot = os.path.join(BUILD, "boot-once.png")
+    tool("vm.py", "shot", shot)
+    if on_disk() != before:
+        fail("booting a snapshot once wrote to the volume")
+    tool("vm.py", "boot", "--drive", "C")
+    booted_good("after booting a snapshot once")
+    guest('if (!gs_once && FileFind("C:/Home/OnceProbe.TXT") && '
+          'HashFind("GsKProbe",adam_task->hash_table,-1)) @DONE@',
+          "the boot after a once-only boot is not the current system")
+    print('10. GsBootOnce("installed"): the next boot ran the first snapshot, with its files and its')
+    print("    kernel, read-only, and wrote nothing; the boot after that was the current system again")
+
+    failed = tool("glasssea.py", "log", healthy("before the second once-only boot")).stdout.decode().count("failed kernel")
+    guest('if (GsBootOnce("failed kernel")) @DONE@', "GsBootOnce of the broken snapshot failed")
+    q = vm.Qmp()
+    reset_and_pick_c(q)
+    time.sleep(30)
+    q.shot(os.path.join(BUILD, "boot-once-hang.png"))
+    del q
+    tool("vm.py", "boot", "--drive", "C")
+    d = booted_good("after a once-only boot that hung")
+    guest('if (!gs_once && FileFind("C:/Home/OnceProbe.TXT") && '
+          'HashFind("GsKProbe",adam_task->hash_table,-1) && !GsCheck(GsVol(\'C\'))) @DONE@',
+          "after a once-only boot that hung, the next boot is not the current system", 600)
+    if tool("glasssea.py", "log", d).stdout.decode().count("failed kernel") != failed:
+        fail("a once-only boot that hung was taken for a failed kernel install")
+    print('11. GsBootOnce("failed kernel"), the snapshot whose kernel hangs: that boot hung, and the')
+    print("    next was the current system, unchanged")
 
 
 def recovery():
@@ -257,6 +331,7 @@ def main():
     if args.recovery_only:                                # for working on the tests: C is installed already
         tool("vm.py", "boot", "--drive", "C", *head)
         recovery()
+        boot_once()
         return print("PASS")
     print(f"-- layout: {'GlassSea on C, rescue system on D' if args.layout == 'rescue' else 'GlassSea only'}")
     tool("vm.py", "install", "--force", *head)
@@ -308,10 +383,11 @@ def main():
         print("4. the guest tests pass on the installed system")
         if not args.quick:
             recovery()
+            boot_once()
         tool("vm.py", "boot", "--drive", "D")
         guest("if (blkdev.boot_drv_let=='D' && Let2Drv(':')->fs_type==FSt_FAT32 && GsVol('C')) @DONE@",
               "the rescue system did not boot, or cannot see the GlassSea drive")
-        print(("5." if args.quick else "9.") + " the rescue system on D boots and can read and write the GlassSea drive")
+        print(("5." if args.quick else "12.") + " the rescue system on D boots and can read and write the GlassSea drive")
     else:
         names = tool("glasssea.py", "ls", path).stdout.decode(errors="replace")
         for want in ("Kernel.BIN.C", "StartOS.HC.Z", "GlassSea/", "Adam/", "Home/"):
