@@ -7,11 +7,11 @@ The on-disk format is in [FORMAT.md](FORMAT.md). This page is about the code.
 | File | What it is |
 | --- | --- |
 | `GlassSea/Sha256.HC` | SHA-256 |
-| `GlassSea/GlassSea.HC` | The file system as a library over a volume: objects, trees, snapshots, diff, rollback, compaction. Works on a file or a partition. |
+| `GlassSea/GlassSea.HC` | The file system as a library over a volume: objects, trees, snapshots, diff, rollback, compaction, checking, backup. Works on a file or a partition. |
 | `GlassSea/GsDrv.HC` | The driver: makes a volume a drive letter, the start-up fall-back, `GsKernel`, `GsCompactDrv`, `GsFmtDrv` |
 | `GlassSea/GsBrowse.HC` | `GsBrowse` and `GsHist`: history as pages of links |
 | `GlassSea/GsRecover.HC` | `GsRecover` and `GsRecoverDrv`: rebuild a lost head from the log |
-| `GlassSea/GsKernel.HC` | A small read-only reader that is compiled into the kernel |
+| `GlassSea/GsKernel.HC` | The small reader that is compiled into the kernel |
 | `GlassSea/GsBootHD.HC` | The boot block code, with the kernel fall-back |
 | `GlassSea/GsLoad.HC` | Loads all of the above at start-up |
 | `GlassSea/GsInstall.HC` | The installer and its setup page (on the disc as `/Misc/OSInstall.HC`) |
@@ -82,20 +82,38 @@ root of the last state that booted. The in-kernel reader mounts that root
 instead of the newest when the previous boot never finished.
 
 `GsBootOk` clears both marks. `MakeHome.HC` calls it after `HomeSys.HC`, so a
-start-up file that does not compile stops the boot before it is reached. It is also where
-a fall-back is made permanent and reported ([RECOVERY.md](RECOVERY.md)).
+start-up file that does not compile stops the boot before it is reached. It
+is also where a fall-back is made permanent and reported
+([RECOVERY.md](RECOVERY.md)).
 
 ## Writing
 
 Nothing is overwritten except the head: two blocks that take turns, and a
 spare copy of whichever was written last. A write appends the file's blob,
-then a new copy of each directory up to the root, then the head. A batch (`GsBegin`/`GsEnd`) keeps changed directories in
-memory and appends each once at the end.
+then a new copy of each directory up to the root, then the head. A batch
+(`GsBegin`/`GsEnd`) keeps changed directories in memory and appends each
+once at the end.
 
 Compaction copies every object still reachable to the free end of the log,
 then moves the log's start with one head write. On a boot volume it also
 keeps the states the fall-backs need, and points the boot code and boot menu
 at the files' new places.
+
+## A lost head, and a second copy
+
+Both rest on the log describing itself. Every object has a header with its
+type, size, hash, a sequence number and the volume's id, so the log can be
+read without the head: `GsRecover.HC` does that when no copy of the head is
+left, by the rules in [FORMAT.md](FORMAT.md), section 9. Where the newest
+directory in the log is not the head's (after a rollback, a compaction pass,
+a change of policy), the library appends a head record first, and recovery
+starts from the newest of those.
+
+`GsBackup` copies between two volumes by hash. It walks a snapshot's tree in
+the source beside the newest tree in the copy, takes whatever has the same
+hash from where the copy already has it, and appends the rest. Snapshots are
+appended with their hashes unchanged, which works because a hash covers
+contents and never addresses.
 
 ## More than one task
 

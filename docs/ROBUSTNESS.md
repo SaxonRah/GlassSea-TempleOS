@@ -39,9 +39,9 @@ of reach. ext keeps backup superblocks for that reason.
 that take turns, and a spare in a different part of the disk, so that one
 bad patch does not take all of them. If all three are lost anyway, even
 with the boot block, `GsRecoverDrv` (or `glasssea.py recover` on another
-computer) rebuilds the head by reading the
-log from end to end ([FORMAT.md](FORMAT.md), section 9). What a rollback,
-compaction or policy change did to the head is written in the log for it.
+computer) rebuilds the head by reading the log from end to end
+([FORMAT.md](FORMAT.md), section 9). What a rollback, compaction or policy
+change did to the head is written in the log for it.
 
 **Tested by.**
 - `tests/test_glasssea.py`: after nearly every step of every test, a copy
@@ -62,6 +62,25 @@ compaction or policy change did to the head is written in the log for it.
   `check`. (Stopped between a write's objects and its head, that can be the
   state the write was making; the test reports how often it was exactly
   the head that was wiped.)
+
+## Losing the disk
+
+**The failure.** The disk dies, or is lost with the machine. No file system
+on one disk survives that; RAID and backups exist for it.
+
+**GlassSea.** `GsBackup(GsVol('C'),GsVol('E'));` makes a second GlassSea
+drive hold everything the first does, snapshots included, and later runs
+copy only what has changed ([USING.md](USING.md), "A second copy"). Each
+object is checked against its hash as it is read, so damage is not copied:
+the backup stops instead. The copy is an ordinary volume, and a backup from
+it onto a new drive is the restore. It is not a mirror: it is as recent as
+the last time it was run.
+
+**Tested by.** `tests/test_glasssea.py`: a backup, a second run that writes
+nothing, one changed file costing one file, history kept after the source
+forgets it, a restore, and refusals of a volume that is something else or
+too small. `tests/guest_test.py`, write part: the same from TempleOS, with
+the copies compared with the original by hash.
 
 ## A full disk that cannot be emptied
 
@@ -111,7 +130,7 @@ exposed to, since it compiles itself from source at every boot.
 starts from the last state that did; the same for a kernel that does not
 start ([RECOVERY.md](RECOVERY.md)).
 
-**Tested by.** `tests/disc_test.py`, steps 5 to 11.
+**Tested by.** `tests/disc_test.py`, steps 5 to 8, 10 and 11.
 
 ## Losing a file to a mistake
 

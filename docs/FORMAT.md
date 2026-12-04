@@ -2,7 +2,7 @@
 
 Three implementations follow this document: `glasssea.py` on the host (the
 reference; `tests/` exercises it), `GlassSea/GlassSea.HC` inside TempleOS, and
-the read-only reader compiled into the kernel, `GlassSea/GsKernel.HC`. Where
+the reader compiled into the kernel, `GlassSea/GsKernel.HC`. Where
 they disagree with it or with each other, that is a bug.
 
 ## 1. What GlassSea is
@@ -95,7 +95,7 @@ against `hash`.
 
 The head is the single piece of mutable state. There are two slots so that an
 update can never destroy the previous head: each update goes to the slot that
-does *not* hold the current head.
+does *not* hold the current head. (A third copy is described below.)
 
 | Offset | Size | Field    | Meaning                                           |
 |-------:|-----:|----------|---------------------------------------------------|
@@ -267,9 +267,11 @@ them (`glasssea.py log` does, unless given `--all`).
 With bit 0 set, a file write appends the blob, the trees and a commit, then
 writes the head once, pointing at all of it.
 
-**Roll back.** Take a snapshot of the current state first (so the rollback can
-itself be undone), then write a new head whose `root` is the chosen commit's
-`root`. No data is touched.
+**Roll back.** Take a snapshot of the current state first, unless the newest
+snapshot is of that state already (so the rollback can itself be undone),
+then write a new head whose `root` is the chosen commit's `root`. No data is
+touched. (A head record is appended before the head: section 9, "Recovery".
+The same before a change of policy.)
 
 **Diff two roots.** Walk both trees in name order. Entries with equal hashes
 are identical and are skipped without being opened, directories included.
@@ -282,7 +284,9 @@ it points to is on disk.
 - A crash before the head write leaves the old head valid. The half-written
   objects sit beyond `tail` and are overwritten by the next write.
 - A crash during the head write damages only the slot being written. Its
-  `check` fails, and mount uses the other slot, which is the previous head.
+  `check` fails, and mount uses the newest of the other slot and the spare,
+  which both still hold the previous head: the spare is written after the
+  slot.
 
 There is no state in which the volume is unreadable because of an interrupted
 write.
@@ -439,7 +443,7 @@ installed. GlassSea works the same way:
 - bytes 90 to 509 of the boot block, where TempleOS puts its boot code on a
   FAT32 partition, are free in a GlassSea boot block too, as are the three
   jump bytes at the start. Everything GlassSea stores there lies in bytes 3
-  to 55.
+  to 56.
 
 The boot code GlassSea puts there (`GlassSea/GsBootHD.HC`) is TempleOS's own
 with one step added in front, which uses the kernel table below. TempleOS's
@@ -475,7 +479,8 @@ Written only on the volume actually being booted.
 The protocol:
 
 1. **Kernel, when it mounts its boot volume.** If the record is valid,
-   `pending` is 1, and `good_root` differs from the head's `root`, the
+   `pending` is 1, `good_root` differs from the head's `root`, and the
+   object at `good_root` is still the directory the pointer describes, the
    previous boot failed after the files changed: use `good_root` as the root
    directory for this boot and leave the record alone. Otherwise set
    `pending` to 1, set `try_root` to the head's `root`, and write the record.

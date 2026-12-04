@@ -12,6 +12,8 @@ glass, like crystal" of Revelation 4:6.
 - If a change stops TempleOS from starting, the next boot comes up in the
   last state that booted and shows what had changed.
 - If a new kernel does not start, the next boot loads the previous one.
+- Every file is stored with its SHA-256 and checked when it is read.
+  `GsBackup` keeps a second drive in step, history included.
 - The rest is stock TempleOS. `Dir`, `Copy`, `Ed`, `#include` work as always.
 
 ## Try it
@@ -58,8 +60,8 @@ new VM. Details: [docs/BUILDING.md](docs/BUILDING.md).
 
 | | |
 | --- | --- |
-| [docs/USING.md](docs/USING.md) | Installing, snapshots, diff, rollback, rebuilding the kernel, reclaiming space |
-| [docs/RECOVERY.md](docs/RECOVERY.md) | What happens when a change breaks the boot, and what is not covered |
+| [docs/USING.md](docs/USING.md) | Installing, snapshots, diff, rollback, rebuilding the kernel, reclaiming space, backups |
+| [docs/RECOVERY.md](docs/RECOVERY.md) | What happens when a change breaks the boot or a drive will not mount, and what is not covered |
 | [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md) | How file systems fail, what GlassSea does about each, and what it does not cover |
 | [docs/BUILDING.md](docs/BUILDING.md) | Building the disc, the VMs, QEMU on Windows |
 | [docs/TOOLS.md](docs/TOOLS.md) | `vm.py`, `redsea.py`, `glasssea.py`, `kpatch.py` |
@@ -75,7 +77,7 @@ new VM. Details: [docs/BUILDING.md](docs/BUILDING.md).
     glasssea.py     GlassSea on the host: the reference implementation
     kpatch.py       makes the patched kernel sources
     GlassSea/       the HolyC side: library, driver, boot code, installer
-    tests/          host tests, guest tests, and the disc test
+    tests/          host tests, guest tests, the torture test and the disc test
     docs/
 
 TempleOS itself is not in this repository; the stock ISO is the authoritative

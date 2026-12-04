@@ -9,8 +9,8 @@ Reads the stock V5.03 kernel sources out of the ISO, applies the edits below,
 and writes only the changed files to OUTDIR/Kernel/..., together with a copy
 of the GlassSea HolyC library and two scripts to run inside TempleOS:
 GsKInst.HC installs everything and rebuilds the kernel, GsKUndo.HC puts the
-stock kernel back. Stock TempleOS sources are not kept in this repository; the patch
-is this file.
+stock kernel back. Stock TempleOS sources are not kept in this repository;
+the patch is this file.
 
 What the patch does: it adds a file system type, FSt_GLASSSEA, and at each
 place where the kernel chooses between RedSea and FAT32 it adds a third case
@@ -19,8 +19,13 @@ by GlassSea/GsDrv.HC after boot, so the driver itself stays ordinary HolyC
 that can be edited and reloaded without rebuilding the kernel again.
 
 One new file goes into the kernel: GlassSea/GsKernel.HC, installed as
-/Kernel/BlkDev/FileSysGlassSea.HC. It is a small read-only reader, there so
-the kernel can boot from a GlassSea partition before any driver is loaded.
+/Kernel/BlkDev/FileSysGlassSea.HC. It is a small reader, there so the kernel
+can boot from a GlassSea partition before any driver is loaded, and it keeps
+files opened for block writes in memory until they are closed.
+
+Two files outside the kernel, in /Adam/Opt/Boot, are patched as well:
+BootMHDIns.HC accepts GlassSea partitions, and BootHDIns.HC hands over to the
+driver after installing a kernel on one.
 """
 import os, re, shutil, sys
 
@@ -105,7 +110,7 @@ def patch(name, t):
         return twin_cases(t, 2)
     if name == "BlkDev/DskCopy.HC":
         t = twin_cases(t, 1)
-        # Files on GlassSea are read and written whole, never block by block.
+        # Copy takes files to or from GlassSea whole, not block by block.
         return swap(t, "  Free(absf1);\n  Free(absf2);\n  if (attr1!=attr2)\n    return CopySingleZ(f1,f2);",
                     "  i=Let2Drv(*absf1)->fs_type==FSt_GLASSSEA ||\n\tLet2Drv(*absf2)->fs_type==FSt_GLASSSEA;\n"
                     "  Free(absf1);\n  Free(absf2);\n  if (attr1!=attr2 || i)\n    return CopySingleZ(f1,f2);")
