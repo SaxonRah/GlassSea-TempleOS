@@ -74,7 +74,7 @@ def run_guest(script, outfile, run_id, work, timeout):
         if r.returncode == 0 and got.rstrip().endswith("DONE") and got.startswith(f"RUN {run_id}\n"):
             return got, time.time() - start
         q = vm.Qmp()                                      # one connection at a time: vm.py needs it too
-        quiet = vm.idle(q, seen)
+        quiet = vm.idle(q, seen, 15)                      # a minute: some parts print nothing for a long time
         del q
         if quiet and retries:                             # nothing is running and there is no result:
             retries -= 1                                  # the guest had not seen the new disc yet,

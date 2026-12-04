@@ -80,7 +80,10 @@ the last time it was run.
 nothing, one changed file costing one file, history kept after the source
 forgets it, a restore, and refusals of a volume that is something else or
 too small. `tests/guest_test.py`, write part: the same from TempleOS, with
-the copies compared with the original by hash.
+the copies compared with the original by hash. `tests/disc_test.py`, step
+15: an installed system is backed up to a second hard disk, its drive is
+erased and restored from the backup, and it must boot with the same files
+and snapshots.
 
 ## A full disk that cannot be emptied
 

@@ -14,6 +14,8 @@ with `--help`.
     python vm.py shot out.png     # screenshot
     python vm.py cd disc.iso      # swap the CD; then DskChg('T'); in TempleOS
     python vm.py snap save NAME   # whole-VM snapshot (also: load, del, list)
+    python vm.py start --disc     # start from the disc, with the hard disk as it is
+    python vm.py disk2 1G         # give the VM a blank second hard disk, for GsDiskNew
 
 `install` uses `build/TempleOS-GlassSea.ISO` if you have built it, otherwise
 `TempleOS.ISO`; set `TOS_ISO` to choose.
