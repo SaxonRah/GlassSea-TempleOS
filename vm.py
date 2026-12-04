@@ -11,6 +11,8 @@
   vm.py cd disc.iso            swap the CD (then DskChg('T'); in the guest)
   vm.py shot out.png           screenshot the guest display
   vm.py type "Dir;\\n"          type text into the guest (\\n = Enter)
+  vm.py start --disc           start from the disc, with the hard disk as it is
+  vm.py disk2 [SIZE]           give the VM a blank second hard disk (default 1G), for backups
   vm.py key ctrl-alt-c         press one key combo (QEMU qcode names)
   vm.py settle [--quiet 2]     block until the screen stops changing
   vm.py snap save|load|del NAME    whole-VM snapshots (disk + RAM)
@@ -49,6 +51,7 @@ VM = E("TOS_VM") or "main"
 _SLOT = {"main": 0, "build": 1, "test": 2}.get(VM, 3 + zlib.crc32(VM.encode()) % 40)
 RUN = E("TOS_RUN") or os.path.join(HERE, "vms", VM, "run")
 DISK = E("TOS_DISK") or os.path.join(HERE, "vms", VM, "disk.qcow2")
+DISK2 = os.path.join(os.path.dirname(DISK), "disk2.qcow2")
 MEM, CPUS, DISK_SIZE = E("TOS_MEM", "2048"), E("TOS_CPUS", "2"), E("TOS_DISK_SIZE", "2G")
 QMP_PORT = int(E("TOS_QMP_PORT") or 4444 + 10 * _SLOT)
 SERIAL_PORT = int(E("TOS_SERIAL_PORT") or QMP_PORT + 1)
@@ -184,6 +187,8 @@ def launch(a, install):
         if os.path.exists(DISK) and not a.force:
             die(f"{DISK} exists; use --force to wipe it")
         subprocess.run([tool("qemu-img"), "create", "-q", "-f", "qcow2", DISK, DISK_SIZE], check=True)
+        if os.path.exists(DISK2):          # a new VM starts with one disk
+            os.remove(DISK2)
     elif not os.path.exists(DISK):
         die(f"no disk at {DISK} (run vm.py install first)")
     accel = E("TOS_ACCEL") or ("kvm" if os.path.exists("/dev/kvm") else "tcg")
@@ -193,12 +198,15 @@ def launch(a, install):
            "-audiodev", f"{E('TOS_AUDIO', 'none')},id=snd", "-machine", "pcspk-audiodev=snd",
            "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",
            "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off"]
+    if os.path.exists(DISK2):                # a second hard disk, if "vm.py disk2" made one
+        cmd += ["-drive", f"file={DISK2},format=qcow2,if=ide,index=2,media=disk"]
     if a.headless:
         cmd += ["-display", "none"]
     cd = getattr(a, "cd", None) or iso
     if cd:
         cmd += ["-drive", f"file={cd},format=raw,if=ide,index=1,media=cdrom,readonly=on,id=cd0"]
-    cmd += ["-boot", "once=d" if install else "c"]   # once=d: the installer's reboot lands on the disk
+    # once=d: the installer's reboot lands on the disk. --disc: the same for a disk that is installed already
+    cmd += ["-boot", "once=d" if install or getattr(a, "disc", False) else "c"]
     if a.fg:                               # debugging: QEMU owns this console until it exits
         print(subprocess.list2cmdline(cmd))
         rc = subprocess.run(cmd).returncode
@@ -280,9 +288,10 @@ def press(q, key, what, tmp=None):
     die(f"no reaction to the key for: {what}")
 
 
-def idle(q, state):
+def idle(q, state, need=3):
     """Call repeatedly: True once the screen has stopped changing, apart from the clock in the
-    top line and a blinking cursor. state is a list this function keeps its last frame in."""
+    top line and a blinking cursor, for need calls in a row. state is a list this function
+    keeps its last frame in."""
     tmp = os.path.join(RUN, "idle.ppm")
     q.shot(tmp)
     with open(tmp, "rb") as f:
@@ -291,7 +300,7 @@ def idle(q, state):
     same = bool(state) and len(state[0]) == len(body) and \
         sum(x != y for x, y in zip(state[0], body)) < 600
     state[:] = [body, (state[1] + 1 if same else 0) if len(state) > 1 else 0]
-    return state[1] >= 3
+    return state[1] >= need
 
 
 def wait_graphics(q, secs=120):
@@ -372,6 +381,8 @@ def main():
     sub = p.add_subparsers(dest="c", required=True)
     s = sub.add_parser("install"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--force", action="store_true")
     s = sub.add_parser("start"); s.add_argument("--headless", action="store_true"); s.add_argument("--fg", action="store_true"); s.add_argument("--cd", help="disc image to insert instead of TempleOS.ISO")
+    s.add_argument("--disc", action="store_true", help="boot from the disc this once, not the hard disk")
+    s = sub.add_parser("disk2"); s.add_argument("size", nargs="?", default="1G")
     s = sub.add_parser("boot"); s.add_argument("--headless", action="store_true")
     s.add_argument("--drive", default="C", help="boot loader entry: C or D")
     for n in ("status", "stop", "reset"):
@@ -387,6 +398,11 @@ def main():
 
     if a.c in ("install", "start"):
         return launch(a, a.c == "install")
+    if a.c == "disk2":                     # a blank second hard disk, there from the next start on
+        if running():
+            die("stop the VM first (vm.py stop)")
+        subprocess.run([tool("qemu-img"), "create", "-q", "-f", "qcow2", DISK2, a.size], check=True)
+        return print(f"{DISK2}: {a.size}; in TempleOS, GsDiskNew; makes it a GlassSea drive")
     if a.c == "boot":
         if running():
             Qmp().cmd("system_reset")

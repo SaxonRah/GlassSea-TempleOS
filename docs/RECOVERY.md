@@ -78,9 +78,13 @@ Everything on a volume is found from its head, which is kept three times at
 the start of the partition. If all three copies are lost (something else
 wrote over the start of the partition, say) the drive does not mount and
 `GsVol('C')` is NULL, but the files and snapshots are still in the log. From
-the rescue system, or booted from the install disc:
+the rescue system:
 
     GsRecoverDrv('C');
+
+With the "GlassSea only" layout there is no rescue system: boot the install
+disc, answer `n` to "Install onto hard drive", and give the hard disk its
+letter first with `GsDisks;`.
 
 reads the whole partition, rebuilds the head, attaches the drive and checks
 it. It takes about as long as reading the partition. It gives back the

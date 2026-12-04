@@ -679,25 +679,30 @@ public Bool GsKernelIns(U8 drv_let)
   return GsKernelPost(drv_let);
 }
 
-#define GS_KCFG_FILE	"::/GlassSea/KCfg.TXT"
+#define GS_KCFG_FILE	":/GlassSea/KCfg.TXT"	//After the drive letter
 
-public Bool GsKernel()
-{//Compile the kernel from ::/Kernel and install it on the GlassSea drive
-//TempleOS booted from. The questions the kernel build asks (which drives,
-//which ports) are answered as they were when TempleOS was installed; the
-//answers are in ::/GlassSea/KCfg.TXT. If the new kernel does not start, the
-//next boot uses the one running now.
-  U8 *cfg;
+public Bool GsKernel(U8 drv_let=0)
+{//Compile the kernel from /Kernel on a GlassSea drive and install it there:
+//the drive TempleOS booted from, or the one named (from the rescue system,
+//after restoring a drive from a backup). The questions the kernel build
+//asks (which drives, which ports) are answered as they were when TempleOS
+//was installed; the answers are in /GlassSea/KCfg.TXT on that drive. If the
+//new kernel does not start, the next boot uses the one that last did.
+  U8 *cfg,*name;
   Bool res;
-  if (!GsVol(blkdev.boot_drv_let)) {
-    "GlassSea: TempleOS was not booted from a GlassSea drive\n";
+  if (!drv_let)
+    drv_let=blkdev.boot_drv_let;
+  if (!GsVol(drv_let)) {
+    "GlassSea: %C is not a GlassSea drive\n",drv_let;
     return FALSE;
   }
-  if (cfg=FileRead(GS_KCFG_FILE)) {
+  name=MStrPrint("%C" GS_KCFG_FILE,drv_let);
+  if (cfg=FileRead(name)) {
     In("%s",cfg);
     Free(cfg);
   }
-  res=GsKernelIns(blkdev.boot_drv_let);
+  Free(name);
+  res=GsKernelIns(drv_let);
   if (res)
     "\nGlassSea: kernel installed.  Reboot to use it.\n";
   return res;
@@ -823,6 +828,102 @@ public Bool GsFmtDrv(U8 drv_let,Bool confirm=TRUE,I64 policy=0)
   t.base=dv->drv_offset;
   GsFmtBlocks(&t,dv->size,policy);
   return GsAttach(drv_let);
+}
+
+//**************** More hard disks ****************
+//TempleOS knows the drives its kernel was built for. A second hard disk,
+//for backups say, has no letter until it is mounted. Mount() does that by
+//asking for I/O ports; these two find the disk themselves.
+//
+//  GsDiskNew;	//Erase a hard disk that has no letter: one GlassSea drive
+//  GsDisks;	//After a reboot: give such disks their letters again
+
+CATARep *GsDiskFind(CATARep *head)
+{//The first hard disk in a list from ATARep() that no drive letter is on.
+  CBlkDev *bd;
+  I64 i;
+  Bool used;
+  while (head) {
+    if (head->type==BDT_ATA) {
+      used=FALSE;
+      for (i=0;i<BLKDEVS_NUM;i++) {
+	bd=&blkdev.blkdevs[i];
+	if (bd->bd_signature==BD_SIGNATURE_VAL && bd->type==BDT_ATA &&
+	      bd->base0==head->base0 && bd->unit==head->unit)
+	  used=TRUE;
+      }
+      if (!used)
+	return head;
+    }
+    head=head->next;
+  }
+  return NULL;
+}
+
+public I64 GsDisks()
+{//Give a drive letter to every partition of every hard disk that has none
+//yet, and start serving the GlassSea ones. Returns how many drives that
+//made. A disk with no partitions is left alone: see GsDiskNew().
+  CATARep *head=NULL,*t;
+  CBlkDev *bd;
+  I64 i,n,let,res=0;
+  Bool old=Silent,more=TRUE;
+  ATARep(FALSE,TRUE,&head);
+  Silent(old);
+  while (more) {
+    more=FALSE;
+    if (t=GsDiskFind(head)) {
+      let=DrvNextFreeLet('C');
+      bd=BlkDevNextFreeSlot(let,BDT_ATA);
+      bd->unit=t->unit;
+      bd->base0=t->base0;
+      bd->base1=t->base1;
+      n=BlkDevAdd(bd,,FALSE,TRUE);
+      if (n) {
+	"Hard disk %d: drive %C",t->num,let;
+	if (n>1)
+	  " to %C",let+n-1;
+	'\n';
+	for (i=0;i<n;i++)
+	  GsAttach(let+i);	//The GlassSea ones among them
+	res+=n;
+	more=TRUE;	//bd is in use now: look for the next disk
+      } else {
+	BlkDevDel(bd);
+	"Hard disk %d has no partitions TempleOS knows.  GsDiskNew() erases\n"
+	      "it and makes it a GlassSea drive.\n",t->num;
+      }
+    }
+  }
+  LinkedLstDel(head);
+  return res;
+}
+
+public U8 GsDiskNew(Bool confirm=TRUE)
+{//Erase the first hard disk that has no drive letter and make all of it
+//one GlassSea drive. Returns its letter, 0 if nothing was done.
+  CATARep *head=NULL,*t;
+  I64 let=0;
+  Bool old=Silent;
+  ATARep(FALSE,TRUE,&head);
+  Silent(old);
+  if (!(t=GsDiskFind(head)))
+    "GlassSea: there is no hard disk without a drive letter\n";
+  else {
+    let=DrvNextFreeLet('C');
+    "Hard disk %d will become drive %C.  This erases all of it.\n",t->num,let;
+    if (confirm)
+      if (!AreYouSure)
+	let=0;
+    if (let) {
+      In("%C\np%d\nY",let,t->num);	//Mount()'s questions, as the installer answers them
+      DskPrt(,1.0);
+      if (!GsFmtDrv(let,FALSE))
+	let=0;
+    }
+  }
+  LinkedLstDel(head);
+  return let;
 }
 
 U0 GsReattachAll()

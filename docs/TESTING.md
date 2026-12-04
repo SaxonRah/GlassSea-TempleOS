@@ -86,10 +86,16 @@ the installed system:
    boot each time and the volume must be whole.
 9. The rescue system boots and can use the GlassSea drive.
 10. **A lost head.** From the rescue system every copy of drive C's head is
-    overwritten, so C no longer mounts. `GsRecoverDrv('C')` must write the
-    same head again, and C must boot.
+    overwritten, so C no longer mounts. `GsRecoverDrv` must list the root
+    directories, write the same head again given one of them, and C must
+    boot. In the "GlassSea only" layout the same is done from the install
+    disc, after `GsDisks` has given the hard disk its letter.
+11. **Losing the drive.** The VM gets a second hard disk. `GsDiskNew` makes
+    it drive E, `GsBackup` copies C to it, C is erased, and after a reboot
+    `GsDisks`, `GsBackup` the other way and `GsKernel('C')` bring it back:
+    the same files and snapshots by hash, and C must boot.
 
-`--quick` leaves out 3 to 8 and 10. The "GlassSea only" layout has no FAT32 drive
+`--quick` leaves out 3 to 8, 10 and 11. The "GlassSea only" layout has no FAT32 drive
 for the guest tests' result files, so it is checked by booting it and
 inspecting the volume from the host.
 

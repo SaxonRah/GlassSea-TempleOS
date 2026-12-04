@@ -41,8 +41,14 @@ Recovery tests (rescue layout, unless --quick):
      from. It must boot each time, with the volume whole.
  13. Boot the rescue system on D and check it can use the GlassSea drive.
  14. From the rescue system, overwrite every copy of drive C's head, so
-     that it does not mount; GsRecoverDrv must rebuild the same head from
-     the log, and C must boot again.
+     that it does not mount; GsRecoverDrv must list what it finds, rebuild
+     the same head from the log, and C must boot again.
+ 15. Add a second hard disk, back drive C up to it, erase C, restore it from
+     the backup after a reboot, build its kernel: C must hold the same files
+     and snapshots and boot.
+
+With --layout only, after the checks: boot the disc again, wipe the head of
+drive C and rebuild it from there, since that layout has no rescue system.
 """
 import argparse, functools, os, random, struct, subprocess, sys, time
 
@@ -114,8 +120,10 @@ def run_guest(code, what, timeout, drive, mark):
                 got = r.stdout if r.returncode == 0 else None
             if (got or b"").decode(errors="replace").strip() == tag:
                 return
+            # Quiet for a minute before typing it again: a kernel build shows nothing for a
+            # good while, and a line typed into the middle of one answers its questions.
             q = vm.Qmp()                              # one connection at a time: vm.py needs it too
-            quiet = vm.idle(q, seen)
+            quiet = vm.idle(q, seen, 3 if timeout <= 120 else 15)
             del q
             if quiet:
                 break
@@ -351,6 +359,11 @@ def recovery():
         fail("GsRestore did not bring back the source file from the snapshot")
     healthy("after GsRestore")
     guest("if (!GsCheck(GsVol('C'))) @DONE@", "GsCheck does not find the volume healthy after the recovery tests", 600)
+    # The state that last booted still has the source that hangs: the fall-back left it as it was
+    # edited. Boot once more, so that the repaired source is what later fall-backs go back to (and
+    # what the restore drill builds a kernel from).
+    tool("vm.py", "boot", "--drive", "C")
+    booted_good("after putting the kernel source right")
     print("8. made the kernel hang at start-up and installed it with plain BootHDIns: the next boot hung, the one after")
     print('   loaded the previous kernel; the broken state is kept as snapshot "failed kernel".')
     print("   TempleOS showed this report:")
@@ -407,10 +420,14 @@ def lost_head(head):
     """From the rescue system: overwrite every copy of C's head, rebuild it with GsRecoverDrv,
     and boot C again."""
     before = on_disk()
+    # Wiped; it must not mount now; listing changes nothing; then rebuilt, naming the root directory
+    # by its hash, which also has to be the one recovery would have chosen by itself.
     guest_d("U0 GsT5() {CDrv *dv=Let2Drv('C');U8 *z=CAlloc(512);GsUnmount('C');"
             "BlkWrite(dv,z,dv->drv_offset+1,1);BlkWrite(dv,z,dv->drv_offset+2,1);BlkWrite(dv,z,dv->drv_offset+8,1);"
-            'if (!GsIsVolume(dv) || GsOpenDrv(dv)) return;'                  # it must not mount now
-            'if (GsRecoverDrv(\'C\') && GsVol(\'C\') && FileFind("C:/StartOS.HC.Z")) @DONE@} GsT5;',
+            'if (!GsIsVolume(dv) || GsOpenDrv(dv)) return;'
+            "if (GsRecoverDrv('C',,TRUE) || GsOpenDrv(dv)) return;"
+            f'if (GsRecoverDrv(\'C\',"{before[2].hex()[:12]}") && GsVol(\'C\') && '
+            'FileFind("C:/StartOS.HC.Z")) @DONE@} GsT5;',
             "GsRecoverDrv did not rebuild the head of drive C", 900)
     seq, tail, root = on_disk()
     if (tail, root) != before[1:] or seq <= before[0]:
@@ -419,7 +436,77 @@ def lost_head(head):
     tool("vm.py", "boot", "--drive", "C")
     booted_good("after GsRecoverDrv", fresh=False)
     print("14. from the rescue system, wiped every copy of drive C's head: the drive would not mount;")
-    print("    GsRecoverDrv rebuilt the same head from the log, and C boots again")
+    print("    GsRecoverDrv listed the root directories, rebuilt the same head from the one named, and C boots again")
+
+
+def disc_recover(head):
+    """The GlassSea-only layout has no rescue system: the install disc is the way back. Boot it,
+    give the hard disk its letter, wipe the head of C, rebuild it, and boot C."""
+    def files():                                          # every file with its hash, but for the test's own marker
+        out = tool("glasssea.py", "ls", volume_c(), "-r").stdout.decode(errors="replace").splitlines()
+        return [l.split()[3:] for l in out if not l.endswith("/") and not l.endswith("Tmp/GsMark.TXT")]
+    before, had = on_disk(), files()
+    tool("vm.py", "stop")
+    time.sleep(2)
+    tool("vm.py", "start", "--disc", *head)
+    q = vm.Qmp()
+    if not vm.wait_graphics(q):
+        fail("the disc did not boot")
+    started = time.time()
+    vm.settle(q, 3, 600)
+    time.sleep(max(0, 20 - (time.time() - started)))      # TempleOS resets the keyboard early on
+    vm.press(q, "n", '"Install onto hard drive (y or n)?"')
+    vm.settle(q, 3, 300)
+    del q
+    guest("U0 GsT8() {CDrv *dv;U8 *z=CAlloc(512);if (GsDisks!=1 || !GsVol('C')) return;"
+          "dv=Let2Drv('C');GsUnmount('C');"
+          "BlkWrite(dv,z,dv->drv_offset+1,1);BlkWrite(dv,z,dv->drv_offset+2,1);BlkWrite(dv,z,dv->drv_offset+8,1);"
+          "if (GsOpenDrv(dv)) return;"
+          'if (GsRecoverDrv(\'C\') && GsVol(\'C\') && FileFind("C:/StartOS.HC.Z")) @DONE@} GsT8;',
+          "from the install disc, GsDisks or GsRecoverDrv failed", 900)
+    if on_disk()[0] <= before[0] or files() != had:       # (the marker has been written to C since)
+        fail("after GsRecoverDrv from the disc, drive C does not hold the files it held")
+    healthy("after GsRecoverDrv from the disc")
+    tool("vm.py", "boot", "--drive", "C")
+    booted_good("after GsRecoverDrv from the disc", fresh=False)
+    print("5. booted the install disc again, gave the hard disk its letter (GsDisks), wiped every copy of")
+    print("   drive C's head and rebuilt it with GsRecoverDrv: C boots again")
+
+
+def restore_drill(head):
+    """Lose the drive and get it back: a second hard disk, a backup onto it, drive C erased,
+    the backup copied back, a kernel built, and C booted."""
+    tool("vm.py", "stop")
+    time.sleep(2)
+    tool("vm.py", "disk2", "1G")
+    tool("vm.py", "start", *head)
+    tool("vm.py", "boot", "--drive", "D")
+    guest_d("U0 GsT6() {I64 e=GsDiskNew(FALSE);"                               # the blank disk becomes drive E
+            "if (e=='E' && GsVol('E') && GsBackup(GsVol('C'),GsVol('E'))) @DONE@} GsT6;",
+            "GsDiskNew or GsBackup onto the second disk failed", 900)
+    path = volume_c()
+    v = gs.Volume(path)
+    v.f.close()
+    names = tool("glasssea.py", "ls", path, "-r").stdout
+    guest_d("if (GsFmtDrv('C',FALSE) && !FileFind(\"C:/StartOS.HC.Z\")) @DONE@", "could not erase drive C", 300)
+    tool("vm.py", "boot", "--drive", "D")                                      # after a reboot E has no letter:
+    guest_d("U0 GsT7() {if (GsVol('E')) return;"                               # GsDisks finds it again
+            "if (GsDisks==1 && GsVol('E') && GsBackup(GsVol('E'),GsVol('C')) && GsKernel('C')) @DONE@} GsT7;",
+            "GsDisks, the restore or the kernel build failed", 1200)
+    path = healthy("after restoring from the backup")
+    r = gs.Volume(path)                                   # (building the kernel has written to it since:
+    back = next(r.commits())                              # compare what was restored, the newest snapshot)
+    r.f.close()
+    if (back["ptr"][1:], back["root"][1:]) != (v.commit[1:], v.root[1:]):
+        fail("the restored drive does not hold the files and snapshots that were backed up")
+    if tool("glasssea.py", "ls", path, "-r").stdout.split()[4::5] != names.split()[4::5]:
+        fail("the restored drive lists different files")
+    tool("vm.py", "boot", "--drive", "C")
+    guest("if (blkdev.boot_drv_let=='C' && GsVol('C')) @DONE@", "the restored drive C did not boot")
+    time.sleep(15)                                        # its first good boot writes its first boot record
+    booted_good("after the restore", fresh=False)
+    print("15. added a second hard disk (GsDiskNew), backed drive C up to it, erased C, restored it from the")
+    print("    backup after a reboot (GsDisks, GsBackup, GsKernel): same files, same snapshots, and it boots")
 
 
 def main():
@@ -511,12 +598,15 @@ def main():
         print(("5." if args.quick else "13.") + " the rescue system on D boots and can read and write the GlassSea drive")
         if not args.quick:
             lost_head(head)
+            restore_drill(head)
     else:
         names = tool("glasssea.py", "ls", path).stdout.decode(errors="replace")
         for want in ("Kernel.BIN.C", "StartOS.HC.Z", "GlassSea/", "Adam/", "Home/"):
             if want not in names:
                 fail(f"{want} is missing from the installed volume")
         print("4. the volume holds the kernel, the start-up files and the GlassSea library")
+        if not args.quick:
+            disc_recover(head)
     tool("vm.py", "stop")
     print("PASS")
 

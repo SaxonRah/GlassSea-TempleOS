@@ -267,10 +267,19 @@ The file must be contiguous, which on a FAT32 drive means a name ending in
 
 ## A second copy
 
-Everything on a GlassSea drive is there once. For a copy on another disk,
-make that disk's partition GlassSea (`GsFmtDrv('E');`) and run:
+Everything on a GlassSea drive is there once. For a copy, add a second hard
+disk to the machine and run:
 
+    GsDiskNew;                             // erases that disk: it becomes drive E
     GsBackup(GsVol('C'),GsVol('E'));
+
+`GsDiskNew` finds the first hard disk that has no drive letter, asks, and
+makes all of it one GlassSea drive. TempleOS only knows the drives its
+kernel was built for, so after a reboot the second disk has no letter again:
+
+    GsDisks;                               // gives such disks their letters back
+
+(Put that line in `C:/Home/HomeSys.HC` to have it at every boot.)
 
 E then holds what C holds: the current files and every snapshot, under the
 same names and hashes, readable like any GlassSea drive (`E:/.snap`,
@@ -289,12 +298,14 @@ copied, and a run with nothing new writes nothing.
 - The copy can be a volume file instead of a partition:
   `GsBackup(GsVol('C'),GsOpen("D:/Home/Copy.BIN.C",TRUE));`.
 
-**Getting it back.** A backup in the other direction is the restore. Onto a
-new or erased disk: install from the disc, or boot the rescue system; then
+**Getting it back.** A backup in the other direction is the restore. Boot
+the rescue system (or, on a new disk, install from the disc first, and
+restore from its rescue system); then
 
+    GsDisks;                               // the backup disk gets its letter
     GsFmtDrv('C');
     GsBackup(GsVol('E'),GsVol('C'));
-    GsKernelIns('C');                      // builds a kernel and makes C bootable
+    GsKernel('C');                         // builds C's kernel and makes it bootable
 
 and C has the files and the history E had. One file is simpler: copy it
 from `E:/` or `E:/.snap/NAME/`.
