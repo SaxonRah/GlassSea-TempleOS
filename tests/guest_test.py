@@ -93,6 +93,25 @@ def healthy(what, vol):
     if r.returncode:
         FAILS.append(what)
         print(f"  FAIL {what}: glasssea.py check\n{text(r)}")
+        return
+    # And the log alone must say what the head is: take every copy of the
+    # head away from a copy of the volume, and "recover" has to rebuild it.
+    v = gs.Volume(vol)
+    v.f.close()
+    copy = vol + ".nohead"
+    shutil.copy(vol, copy)
+    with open(copy, "r+b") as f:
+        for blk in (1, 2, gs.SPARE):
+            f.seek(blk * 512)
+            f.write(bytes(512))
+    r = tool("glasssea.py", "recover", copy, check=False)
+    got = gs.Volume(copy) if r.returncode == 0 else None
+    if got:
+        got.f.close()
+    expect(f"{what}: with every copy of the head gone, recover rebuilds it",
+           got and (got.root, got.commit, got.policy, "volume is healthy" in text(r)),
+           (v.root, v.commit, v.policy, True))
+    os.remove(copy)
 
 
 def cat(vol, path, at="head"):
@@ -120,11 +139,11 @@ def part_read(args, run_id, work, vol, files):
         data = files[path.lstrip("/")]
         want.append(f"TEXT {path} {len(data)} [{data.decode()}]")
     v.f.close()
-    for name in ("Gs.BIN", "GsBad1.BIN", "GsBad2.BIN", "GsBad3.BIN"):   # GsCheck must agree with glasssea.py check
+    for name in ("Gs.BIN", "GsBad1.BIN", "GsBad2.BIN", "GsBad3.BIN", "GsSpare.BIN"):   # GsCheck must agree with glasssea.py check
         out = tool("glasssea.py", "check", os.path.join(os.path.dirname(vol), name), check=False).stdout.decode()
         n = re.search(r"(\d+) objects \((\d+) files, (\d+) directories, (\d+) snapshots\), (-?\d+) unreachable", out)
         want.append(f"CHECK {name} {out.count('ERROR:')} " + " ".join(n.groups()))
-        if (name == "Gs.BIN") != (out.count("ERROR:") == 0):
+        if (name in ("Gs.BIN", "GsSpare.BIN")) != (out.count("ERROR:") == 0):
             sys.exit(f"the test's own volume {name} is not as intended:\n{out}")
     want += ["EXE 42", "DONE"]
     got, secs = run_guest("GsTest", "GsOut.TXT", run_id, work, args.timeout)
@@ -402,6 +421,11 @@ def main():
             old = f.read(count)
             f.seek(at)
             f.write(bytes(b ^ 0xA5 for b in old))
+
+    shutil.copy(vol, os.path.join(disc, "GsSpare.BIN"))   # both head slots gone: the spare copy is used
+    with open(os.path.join(disc, "GsSpare.BIN"), "r+b") as f:
+        f.seek(512)
+        f.write(os.urandom(1024))
 
     tree = os.path.join(disc, "Tree")                     # copied onto the GlassSea drive by part 3
     os.makedirs(os.path.join(tree, "Sub", "Deep"))

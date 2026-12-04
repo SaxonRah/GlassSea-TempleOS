@@ -14,8 +14,8 @@ systems fixed their own structures but, for years, could still leave a
 file that had just been saved empty or full of old data, because the
 directory was updated before the contents were on the disk.
 
-**GlassSea.** Nothing is overwritten except the two head blocks, which take
-turns and carry a checksum. A change is: append the new contents, append the
+**GlassSea.** Nothing is overwritten except the head, which is kept in two
+blocks that take turns (and a spare copy), each with a checksum. A change is: append the new contents, append the
 new directories, then write one head. Until that last write the old state is
 complete and current; after it the new one is. There is no moment in
 between, and so nothing to repair: there is no fsck.
@@ -28,6 +28,34 @@ between, and so nothing to repair: there is no fsck.
 - `tests/disc_test.py`, step 12: an installed system is reset four times
   while writing to and compacting the drive it runs from. It must boot each
   time, with the volume whole.
+
+## Losing the block everything hangs from
+
+**The failure.** A file system has a few blocks that everything else is found
+from. Lose the superblock, or the start of the FAT, and intact files are out
+of reach. ext keeps backup superblocks for that reason.
+
+**GlassSea.** The head is that block. It is kept three times: the two slots
+that take turns, and a spare in a different part of the disk, so that one
+bad patch does not take all of them. If all three are lost anyway, even
+with the boot block, `glasssea.py recover` rebuilds the head by reading the
+log from end to end ([FORMAT.md](FORMAT.md), section 9). What a rollback,
+compaction or policy change did to the head is written in the log for it.
+
+**Tested by.**
+- `tests/test_glasssea.py`: after nearly every step of every test, a copy
+  of the volume has all three head copies wiped and is recovered; the head
+  rebuilt must be the one that was lost. Also: mounting from the spare
+  alone, a lost boot block, a write cut short.
+- `tests/guest_test.py`: the same wipe-and-recover on every volume TempleOS
+  wrote during the tests, among them one compacted many times with its log
+  gone round the end; and TempleOS mounting a volume whose two slots are
+  noise.
+- `tests/torture_test.py`: at each of its 40 random stops the head copies
+  are wiped as well, and `recover` must still produce a volume that passes
+  `check`. (Stopped between a write's objects and its head, that can be the
+  state the write was making; the test reports how often it was exactly
+  the head that was wiped.)
 
 ## A full disk that cannot be emptied
 
@@ -110,10 +138,6 @@ changes than its buffer holds: all in the stress part.
 
 - **A disk that dies.** There is one copy of everything. Hashes tell you a
   file is damaged; they cannot bring it back. Keep a copy elsewhere.
-- **Both head blocks unreadable.** They sit next to each other at the start
-  of the volume. The log would still hold everything, and a tool could find
-  the newest state by scanning it ([FORMAT.md](FORMAT.md), section 9), but
-  that tool does not exist yet.
 - **A disk that lies about what it has written.** The promise about crashes
   rests on writes reaching the disk in the order they were made.
 - **Corruption on the way into memory at boot.** Until the library has

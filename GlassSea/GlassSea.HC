@@ -27,7 +27,10 @@ class CGsHdr
 {
   U8	magic[8];
   I64	type,size,seq;
-  U8	hash[32],hdr_check[32],reserved[416];
+  U8	hash[32],hdr_check[32];
+  I64	vol;	//The volume's unique_id: tells its objects from those of a
+		//volume that was on the disk before. Not covered by hdr_check
+  U8	reserved[408];
 };
 
 class CGsHead
@@ -46,7 +49,8 @@ class CGsBoot
   U8	jump[3],signature,reserved[4],magic[8];
   I64	version,blocks,log_start,unique_id;
   CDate	created;
-  U8	reserved2[454];
+  U8	stamped,	//1: every object header has unique_id in its vol field
+	reserved2[453];
   U16	sig2;
 };
 
@@ -73,7 +77,7 @@ class CGsVol
   CFile	*f;	//The volume file, or NULL when the volume is a partition:
   CDrv	*pdv;	//then this is the partition
   I64	base;	//and this its first block on the disk
-  I64	blocks,seq,tail,policy,slot,
+  I64	blocks,uid,seq,tail,policy,slot,
 	start,wrap;	//The live log is start..tail, round the end at wrap
   CGsPtr root,commit;
   Bool	verify;	//Check every hash on read
@@ -86,6 +90,7 @@ class CGsVol
   I64	b_tail,b_wrap;	//State to return to if the batch fails
   CGsPtr b_root,b_commit;
   I64	spend;		//Not 0: may write into the reserve (compaction)
+  Bool	rec_need;	//The next head write is not a plain write's: record it
   Bool	del_pending;	//A delete is waiting to be written: its directories may too
 };
 
@@ -153,6 +158,9 @@ Bool GsBlkWrite(CGsVol *v,U8 *buf,I64 blk,I64 cnt)
 #define GS_POLICY_EVERY_WRITE	1
 #define GS_POLICY_ON_BOOT	2	//Snapshot after each successful boot
 #define GS_COMMIT_AUTO		1
+#define GS_COMMIT_HEAD		2	//A head record, not a snapshot: FORMAT.md section 9
+#define GS_COMMIT_PASS		4	//With it: written as a compaction pass begins
+#define GS_SPARE		8	//Block of the third copy of the head
 
 U0 GsEntryPtr(CGsEntry *e,CGsPtr *p)
 {
@@ -183,9 +191,13 @@ public U0 GsClose(CGsVol *v)
 }
 
 Bool GsOpenHead(CGsVol *v,U8 *what)
-{//Read the boot block and pick the newer valid head slot.
+{//Read the boot block and pick the newest valid copy of the head: slot A,
+//slot B, or the spare, which is in another part of the disk in case what
+//damages one slot damages its neighbour.
   CGsBoot *boot=MAlloc(512);
-  CGsHead *a=MAlloc(512),*b=MAlloc(512),*best=NULL;
+  CGsHead *a=MAlloc(512),*b=MAlloc(512),*sp=MAlloc(512),*best=NULL;
+  CGsHdr *hdr;
+  U8 sum[32];
   if (sizeof(CGsEntry)!=128 || sizeof(CGsHead)!=512 || sizeof(CGsHdr)!=512 ||
 	sizeof(CGsBoot)!=512 || sizeof(CGsCommit)!=512 || sizeof(CGsPtr)!=48)
     "GlassSea: structure sizes are wrong\n";
@@ -196,6 +208,7 @@ Bool GsOpenHead(CGsVol *v,U8 *what)
       "GlassSea: %s is not a version 1 GlassSea volume\n",what;
     else {
       v->blocks=boot->blocks;
+      v->uid=boot->unique_id;
       GsBlkRead(v,a,1,1);
       GsBlkRead(v,b,2,1);
       if (GsHeadOk(a)) {
@@ -206,8 +219,14 @@ Bool GsOpenHead(CGsVol *v,U8 *what)
 	best=b;
 	v->slot=2;
       }
+      GsBlkRead(v,sp,GS_SPARE,1);
+      if (GsHeadOk(sp) && (!best || sp->seq>best->seq)) {
+	best=sp;
+	v->slot=2;	//The next write goes to slot A
+      }
       if (!best)
-	"GlassSea: both head slots are damaged\n";
+	"GlassSea: every copy of the head is damaged.  On another computer,\n"
+	      "\"glasssea.py recover\" rebuilds it from the log.\n";
       else {
 	v->seq=best->seq;
 	v->tail=best->tail;
@@ -218,12 +237,25 @@ Bool GsOpenHead(CGsVol *v,U8 *what)
 	v->wrap=best->wrap;
 	MemCpy(&v->root,&best->root,sizeof(CGsPtr));
 	MemCpy(&v->commit,&best->commit,sizeof(CGsPtr));
+	if (v->writable && v->tail<v->blocks) {
+//A write that was interrupted has left objects at the tail. Number what
+//is written from now on higher than those, so that the two can be told
+//apart for as long as any of them has not been written over.
+	  GsBlkRead(v,boot,v->tail,1);	//(boot has been read: its block is free)
+	  hdr=boot;
+	  Sha256(hdr,64,sum);
+	  if (!MemCmp(hdr->magic,"GSOBJECT",8) &&
+		!MemCmp(sum,hdr->hdr_check,32) && hdr->vol==v->uid &&
+		hdr->seq>v->seq)
+	    v->seq=hdr->seq;
+	}
       }
     }
   }
   Free(boot);
   Free(a);
   Free(b);
+  Free(sp);
   return best!=NULL;
 }
 
@@ -601,6 +633,7 @@ Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
   hdr->type=type;
   hdr->size=size;
   hdr->seq=v->seq+1;
+  hdr->vol=v->uid;
   MemCpy(hdr->hash,hash,32);
   Sha256(hdr,64,hdr->hdr_check);
   GsBlkWrite(v,hdr,v->tail,1);
@@ -618,9 +651,43 @@ Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
   return TRUE;
 }
 
+U0 GsHeadRec(CGsVol *v,I64 flags=0)
+{//A plain write leaves its root directory as the last thing in the log, so
+//the log alone says what the head was. A rollback, a change of policy and
+//compaction do not. They add a head record first: a snapshot object
+//nothing points at, flagged GS_COMMIT_HEAD, holding the root, the newest
+//snapshot and the policy. "glasssea.py recover" reads these if every copy
+//of the head is lost. A volume too full for one goes without.
+//A compaction pass adds one as it begins as well, flagged GS_COMMIT_PASS:
+//what follows that in the log is copies, and until the pass has finished
+//and added its second record the head is still what the first one says.
+  CGsCommit *c=CAlloc(512);
+  CGsPtr p;
+  U8 sum[32];
+  Bool old;
+  MemCpy(&c->root,&v->root,sizeof(CGsPtr));
+  MemCpy(&c->parent,&v->commit,sizeof(CGsPtr));
+  c->datetime=Now;
+  c->flags=GS_COMMIT_HEAD|flags|v->policy<<8;
+  MemCpy(c->name,"head",4);
+  GsHash(GS_COMMIT,c,512,sum);
+  v->spend++;
+  old=Silent;
+  GsAppend(v,GS_COMMIT,c,512,sum,&p);
+  Silent(old);
+  v->spend--;
+  Free(c);
+}
+
 U0 GsHeadWrite(CGsVol *v)
-{//Publish the current root, commit, tail and policy.
-  CGsHead *h=CAlloc(512);
+{//Publish the current root, commit, tail and policy: in the slot that does
+//not hold the head now, and then in the spare.
+  CGsHead *h;
+  if (v->rec_need) {
+    GsHeadRec(v);
+    v->rec_need=FALSE;
+  }
+  h=CAlloc(512);
   MemCpy(h->magic,"GSHEAD",6);
   h->seq=v->seq+1;
   h->tail=v->tail;
@@ -632,6 +699,7 @@ U0 GsHeadWrite(CGsVol *v)
   Sha256(h,480,h->check);
   v->slot=3-v->slot;
   GsBlkWrite(v,h,v->slot,1);
+  GsBlkWrite(v,h,GS_SPARE,1);
   v->seq++;
   if (v->dv)
     v->dv->root_clus=v->root.addr;
@@ -879,6 +947,9 @@ U0 GsBatchUndo(CGsVol *v)
 {//Back to where the batch began. Nothing it appended is reachable.
   while (v->dirty)
     GsDirtyFree(v,v->dirty);
+  if (v->tail!=v->b_tail)
+    v->seq++;	//What it appended stays on the disk until written over. Number
+//what comes next higher, so that it is never taken for older than those.
   v->tail=v->b_tail;
   v->wrap=v->b_wrap;
   MemCpy(&v->root,&v->b_root,sizeof(CGsPtr));
@@ -1113,6 +1184,7 @@ U0 GsPolicySetU(CGsVol *v,I64 policy)
 //every write, GS_POLICY_ON_BOOT=after each successful boot from this volume.
   if (v->writable && GsSync(v)) {
     v->policy=policy;
+    v->rec_need=TRUE;
     GsHeadWrite(v);
     GsBatchSave(v);
   }
@@ -1367,6 +1439,7 @@ Bool GsRollbackU(CGsVol *v,U8 *ref)
     return FALSE;
   }
   MemCpy(&v->root,&target,sizeof(CGsPtr));
+  v->rec_need=TRUE;
   GsHeadWrite(v);
   GsBatchSave(v);
   return TRUE;
@@ -1415,6 +1488,7 @@ Bool GsRootSetU(CGsVol *v,CGsPtr *root)
     return FALSE;
   GsBatchSave(v);
   MemCpy(&v->root,root,sizeof(CGsPtr));
+  v->rec_need=TRUE;
   GsHeadWrite(v);
   GsBatchSave(v);
   return TRUE;
@@ -1693,8 +1767,8 @@ I64 GsCheckU(CGsVol *v)
   CGsCommit *c=MAlloc(512);
   CGsPtr root,p;
   U8 *map,*buf,sum[32];
-  I64 addr,tail,wrap,blks,done=0,used=0;
-  Bool stop=FALSE,first;
+  I64 addr,tail,wrap,blks,done=0,used=0,recs=0;
+  Bool stop=FALSE,first,is_rec;
   GsSync(v);
   map=CAlloc(v->blocks);
   MemCpy(&root,&v->root,sizeof(CGsPtr));	//The volume as it is now; what is
@@ -1720,6 +1794,7 @@ I64 GsCheckU(CGsVol *v)
 	stop=TRUE;
       } else {
 	blks=(hdr->size+511)>>9;
+	is_rec=FALSE;
 	if (!(GS_BLOB<=hdr->type<=GS_COMMIT) ||
 	      hdr->type==GS_TREE && hdr->size&127 ||
 	      hdr->type==GS_COMMIT && hdr->size!=512)
@@ -1731,12 +1806,20 @@ I64 GsCheckU(CGsVol *v)
 	  if (blks)
 	    GsBlkRead(v,buf,addr+1,blks);
 	  GsHash(hdr->type,buf,hdr->size,sum);
+	  if (hdr->type==GS_COMMIT) {
+	    MemCpy(c,buf,512);
+	    if (c->flags&GS_COMMIT_HEAD)
+	      is_rec=TRUE;	//A head record: nothing points at those
+	  }
 	  Free(buf);
 	  if (MemCmp(sum,hdr->hash,32))
 	    GsCkErr(MStrPrint("block %d: contents do not match their hash",addr));
 	}
-	gs_ck_cnt[0]++;
-	if (GS_BLOB<=hdr->type<=GS_COMMIT) {
+	if (is_rec)
+	  recs++;
+	else
+	  gs_ck_cnt[0]++;
+	if (!is_rec && GS_BLOB<=hdr->type<=GS_COMMIT) {
 	  map[addr]=hdr->type;
 	  gs_ck_cnt[hdr->type]++;
 	}
@@ -1764,6 +1847,8 @@ I64 GsCheckU(CGsVol *v)
   "%d objects (%d files, %d directories, %d snapshots), %d unreachable\n",
 	gs_ck_cnt[0],gs_ck_cnt[GS_BLOB],gs_ck_cnt[GS_TREE],gs_ck_cnt[GS_COMMIT],
 	gs_ck_cnt[0]-gs_ck_seen;
+  if (recs)
+    "%d head record(s)\n",recs;
   if (gs_ck_errs)
     "$$RED$$%d problem(s) found$$FG$$\n",gs_ck_errs;
   else
@@ -1818,6 +1903,7 @@ Bool GsCpPass(CGsVol *v,I64 keep,CGsPtr *trees,I64 tree_cnt,
   }
 
   v->spend++;
+  GsHeadRec(v,GS_COMMIT_PASS);
   MemCpy(&new_root,&v->root,sizeof(CGsPtr));
   new_root.addr=GsCpTree(v,&m,&v->root);
   for (i=n-1;i>=0 && m.ok;i--) {//Oldest kept first
@@ -1867,9 +1953,12 @@ Bool GsCpPass(CGsVol *v,I64 keep,CGsPtr *trees,I64 tree_cnt,
       v->start=next;
     if (v->start<=v->tail)
       v->wrap=0;	//What is left does not go round the end
+    v->rec_need=TRUE;
     GsHeadWrite(v);
     GsBatchSave(v);
   } else {
+    if (v->tail!=old_tail)
+      v->seq++;	//As in GsBatchUndo()
     v->tail=old_tail;
     v->wrap=old_wrap;
   }
@@ -2190,7 +2279,7 @@ U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
   CGsHdr *hdr;
   CGsHead *h;
   U8 *zero=CAlloc(512);
-  I64 i;
+  I64 i,uid;
   for (i=1;i<=16;i++)
     GsBlkWrite(t,zero,i,1);
   Free(zero);
@@ -2203,8 +2292,10 @@ U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
   boot->version=1;
   boot->blocks=blocks;
   boot->log_start=16;
-  boot->unique_id=GetTSC^Now;
+  uid=GetTSC^Now;
+  boot->unique_id=uid;
   boot->created=Now;
+  boot->stamped=1;
   boot->sig2=0xAA55;
   GsBlkWrite(t,boot,0,1);
   Free(boot);
@@ -2212,6 +2303,7 @@ U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
   MemCpy(hdr->magic,"GSOBJECT",8);
   hdr->type=GS_TREE;
   hdr->seq=1;
+  hdr->vol=uid;
   Sha256("",0,hdr->hash);
   Sha256(hdr,64,hdr->hdr_check);
   GsBlkWrite(t,hdr,16,1);
@@ -2225,6 +2317,7 @@ U0 GsFmtBlocks(CGsVol *t,I64 blocks,I64 policy)
   h->start=16;
   Sha256(h,480,h->check);
   GsBlkWrite(t,h,1,1);
+  GsBlkWrite(t,h,GS_SPARE,1);
   Free(hdr);
   Free(h);
 }

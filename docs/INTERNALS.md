@@ -77,9 +77,9 @@ a fall-back is made permanent and reported ([RECOVERY.md](RECOVERY.md)).
 
 ## Writing
 
-Nothing is overwritten except the two head blocks, which take turns. A write
-appends the file's blob, then a new copy of each directory up to the root,
-then the head. A batch (`GsBegin`/`GsEnd`) keeps changed directories in
+Nothing is overwritten except the head: two blocks that take turns, and a
+spare copy of whichever was written last. A write appends the file's blob,
+then a new copy of each directory up to the root, then the head. A batch (`GsBegin`/`GsEnd`) keeps changed directories in
 memory and appends each once at the end.
 
 Compaction copies every object still reachable to the free end of the log,

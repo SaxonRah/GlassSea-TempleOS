@@ -131,6 +131,7 @@ GsTestCheck("Gs.BIN");
 GsTestCheck("GsBad1.BIN");
 GsTestCheck("GsBad2.BIN");
 GsTestCheck("GsBad3.BIN");
+GsTestCheck("GsSpare.BIN");	//Both head slots are noise: the spare is read
 gs_o+=StrLen(StrPrint(gs_o,"EXE %d\n",gs_exe_probe));
 gs_o+=StrLen(StrPrint(gs_o,"DONE\n"));
 FileWrite(GS_SCRATCH "/GsOut.TXT",gs_out,StrLen(gs_out));
