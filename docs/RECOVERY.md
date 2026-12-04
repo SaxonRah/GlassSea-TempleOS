@@ -96,9 +96,11 @@ good snapshot is then the list of suspects.
   system can put one back.
 - **Code already in memory.** A rollback changes files. What is loaded stays
   loaded until you reboot.
-- **Disk failure.** Every object is hashed, so `GsCheck(GsVol('C'));` (or
-  `glasssea.py check` from the host) finds damage, but there is one copy of
-  each object.
+- **Disk failure, without a backup.** Every object is hashed, so
+  `GsCheck(GsVol('C'));` (or `glasssea.py check` from the host) finds
+  damage, but a volume has one copy of each object. `GsBackup` makes a
+  second volume on another disk, from which files, or the whole drive with
+  its history, can be brought back ([USING.md](USING.md), "A second copy").
 - **Damage to something every state shares.** The kernel checks each file
   and directory it reads at boot against its hash, and stops rather than
   run one that does not match; the next boot then falls back like any other

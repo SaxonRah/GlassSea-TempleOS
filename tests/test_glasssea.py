@@ -349,6 +349,79 @@ class Case(unittest.TestCase):
                 self.assertEqual(self.run_ok("cat", self.vol, "Dir/Churn.BIN"), f.read())
         self.assertTrue(wrapped, "the log never went round the end of the volume")
 
+    def test_backup(self):
+        dst = os.path.join(self.dir.name, "b.gs")
+        self.run_ok("mkfs", dst, "--size", "8M")
+        self.run_ok("put", self.vol, self.src, "/")
+        self.run_ok("snap", self.vol, "one", "--note", "the first")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Two.HC")
+        self.run_ok("snap", self.vol, "two")
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Loose.HC")   # not in a snapshot yet
+
+        def same():
+            a, b = self.state(), gs.Volume(dst)
+            b.f.close()
+            self.assertEqual((a.root[1:], a.commit[1:]), (b.root[1:], b.commit[1:]))    # same hashes
+            self.assertIn("volume is healthy", self.run_ok("check", dst).decode())
+            return b
+        self.assertIn("3 snapshot(s) copied", self.run_ok("backup", self.vol, dst).decode())   # two and the one it took
+        b = same()
+        self.assertEqual(self.run_ok("log", dst).decode().split("\n")[1:], self.run_ok("log", self.vol).decode().split("\n")[1:])
+        self.assertEqual(self.run_ok("cat", dst, "Sub/Note.TXT", "--at", "one"), b"note")
+        self.assertIn("already up to date", self.run_ok("backup", self.vol, dst).decode())
+        self.assertEqual(same().seq, b.seq)                                 # and nothing was written
+
+        self.write("Sub/Big.BIN", os.urandom(40000))                        # one file changes: one file is copied
+        self.run_ok("put", self.vol, self.src, "/")
+        used = gs.Volume(dst)
+        used.f.close()
+        self.run_ok("backup", self.vol, dst)
+        grew = (same().live_blocks() - used.live_blocks()) * BLK
+        self.assertLess(grew, 40000 + 8 * BLK)
+        self.assertGreater(grew, 40000)
+
+        self.run_ok("compact", self.vol, "--keep", "1")                     # the source forgets its history;
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "Later.HC")
+        self.run_ok("backup", self.vol, dst)
+        same()
+        log = self.run_ok("log", dst).decode()                              # the backup does not
+        self.assertIn("one", log)
+        self.assertIn("the first", log)
+        self.assertNotIn("one", self.run_ok("log", self.vol).decode().replace("the first", ""))
+
+        new = os.path.join(self.dir.name, "n.gs")                           # restoring is a backup the other way
+        self.run_ok("mkfs", new, "--size", "8M")
+        self.run_ok("backup", dst, new)
+        self.assertEqual(self.run_ok("ls", new, "-r").split()[4::5], self.run_ok("ls", self.vol, "-r").split()[4::5])
+        self.assertEqual(self.run_ok("log", new), self.run_ok("log", dst))
+
+    def test_backup_refuses_a_volume_that_is_something_else(self):
+        dst = os.path.join(self.dir.name, "b.gs")
+        self.run_ok("mkfs", dst, "--size", "8M")
+        self.run_ok("put", dst, os.path.join(self.src, "Hello.HC"), "Mine.HC")
+        self.run_ok("put", self.vol, self.src, "/")
+        r = self.run_gs("backup", self.vol, dst)
+        self.assertIn(b"not a backup of this volume", r.stderr)
+        self.assertIn("Mine.HC", self.run_ok("ls", dst).decode())
+        self.run_ok("mkfs", dst, "--size", "8M")
+        self.run_ok("backup", self.vol, dst)
+        self.run_ok("snap", dst, "only here")                               # the copy goes its own way
+        self.run_ok("put", self.vol, os.path.join(self.src, "Hello.HC"), "More.HC")
+        self.assertIn(b"snapshots this volume does not", self.run_gs("backup", self.vol, dst).stderr)
+        self.assertIn(b"cannot be its own backup", self.run_gs("backup", self.vol, self.vol).stderr)
+
+    def test_backup_onto_a_volume_too_small_changes_nothing(self):
+        dst = os.path.join(self.dir.name, "b.gs")
+        self.run_ok("mkfs", dst, "--size", "12K")
+        self.run_ok("put", self.vol, self.src, "/")
+        before = gs.Volume(dst)
+        before.f.close()
+        self.assertNotEqual(self.run_gs("backup", self.vol, dst).returncode, 0)
+        after = gs.Volume(dst)
+        after.f.close()
+        self.assertEqual((before.seq, before.root), (after.seq, after.root))
+        self.assertIn("volume is healthy", self.run_ok("check", dst).decode())
+
     def test_volume_full(self):
         self.write("Huge.BIN", os.urandom(9 << 20))
         r = self.run_gs("put", self.vol, os.path.join(self.src, "Huge.BIN"), "Huge.BIN")

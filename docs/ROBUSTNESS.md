@@ -142,8 +142,10 @@ changes than its buffer holds: all in the stress part.
 
 ## What GlassSea does not protect against
 
-- **A disk that dies.** There is one copy of everything. Hashes tell you a
-  file is damaged; they cannot bring it back. Keep a copy elsewhere.
+- **A disk that dies, unless you have made a copy.** A volume holds one copy
+  of everything. Hashes tell you a file is damaged; they cannot bring it
+  back. `GsBackup` keeps a second volume on another disk in step, history
+  included ([USING.md](USING.md), "A second copy"); it runs when you run it.
 - **A disk that lies about what it has written.** The promise about crashes
   rests on writes reaching the disk in the order they were made.
 - **A damaged kernel binary.** Everything else read at boot is checked
