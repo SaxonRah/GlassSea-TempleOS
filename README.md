@@ -23,9 +23,9 @@ it in [QEMU](https://www.qemu.org/):
     qemu-img create -f qcow2 glasssea.qcow2 2G
     qemu-system-x86_64 -machine pc -m 2048 -smp 2 -rtc base=localtime -drive file=glasssea.qcow2,format=qcow2,if=ide -cdrom TempleOS-GlassSea.ISO -boot once=d
 
-SHA-256 of the file in release `TOS-5.03-gs`:
+SHA-256 of the file in release `TOS-5.03-gs-0.1`:
 
-    53998c50ba83e5b238bd581a27dc7d433d18b7002dff2458589eddf40f77372e
+    4548b285a6a9e85fa9a71bd2f4bcb423a7fcda198d6efd1f0b3cdf7a2b4fba03
 
 It starts TempleOS from the disc. Answer `y` to "Install onto hard drive",
 pick your settings on the setup page, and reboot when it says so. (Answer `n`
