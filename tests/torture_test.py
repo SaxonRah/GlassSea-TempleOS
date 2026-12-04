@@ -9,6 +9,8 @@ A crash, a power cut or a reset leaves on the disk whatever had been written
 up to that moment. GlassSea's promise is that every such moment is a valid
 volume: the head on disk leads to complete objects, and everything passes
 `glasssea.py check`. This test makes many such moments and holds it to that.
+At each one it then wipes every copy of the head from its copy of the volume,
+and `glasssea.py recover` has to make a valid volume of what is left.
 
 Inside the VM, tests/guest/GsTorture.HC works a 16 MB volume (a file on a
 FAT32 drive, mounted as R:) without pause: files written over each other,

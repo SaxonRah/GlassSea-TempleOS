@@ -8,14 +8,20 @@ The VM is the one TOS_VM names; build.py and disc_test.py run this for theirs.
 
 Part 1 (read): the guest reads a volume made on the host; every hash, file and
 directory it reports must match the host's view.
-Part 2 (write): the guest formats and changes volumes on the scratch drive; the host pulls
-them out, runs `glasssea.py check` on each, and compares their contents.
+Part 2 (write): the guest formats and changes volumes on the scratch drive; the
+host pulls them out, runs `glasssea.py check` on each, and compares their
+contents. The guest also backs one up (GsBackup) and rebuilds the heads of
+copies it has wiped them from (GsRecover). For every volume pulled out, in
+this part and the next two, the host wipes the head copies too and requires
+`glasssea.py recover` to rebuild the same head.
 Part 3 (drive): with the kernel patch installed, the guest mounts a volume as
 drive R and uses it through ordinary TempleOS commands. Skipped on a stock
 kernel.
 Part 4 (partition): if the --part drive is a GlassSea partition, the guest
 uses it and the host checks the partition itself. It only touches /GsTest
 there. Skipped otherwise.
+Part 5 (stress, with --stress): limits, many files, several tasks at once, a
+volume filled and emptied over and over.
 
   --tree DIR     also import a host folder (for example the extracted TempleOS
                  source) into the part 1 volume
@@ -265,7 +271,7 @@ def part_write(args, run_id, work):
     r = tool("glasssea.py", "backup", h, k, check=False)                # the host tool agrees there is nothing to add
     expect("glasssea.py backup onto the guest's copy", "already up to date" in text(r), True)
     if len(FAILS) == before:
-        print(f"write: five guest-written volumes pass check and match expectations ({secs:.0f}s)")
+        print(f"write: the volumes the guest wrote, backed up and recovered pass check and match expectations ({secs:.0f}s)")
 
 
 def part_drive(args, run_id, work):

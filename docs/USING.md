@@ -4,8 +4,8 @@
 
 Boot `TempleOS-GlassSea.ISO` in a VM with a blank hard disk (the README has
 a QEMU command line; with this repository, `python vm.py install`). It starts
-TempleOS straight from the disc, as the stock one does. Answer `y` to "Install onto hard drive" for the setup
-page:
+TempleOS straight from the disc, as the stock one does. Answer `y` to
+"Install onto hard drive" for the setup page:
 
 | Key | Setting | Choices |
 | --- | --- | --- |
@@ -207,10 +207,12 @@ reads every object on the drive and verifies it against its hash, then
 follows every pointer from the current files and from every snapshot. It is
 the same check `python glasssea.py check` makes from the host, and it works
 on the drive TempleOS is running from; a fresh install takes some ten
-seconds. A problem is reported with the path
-or the block it was found at. "Unreachable" objects are not a problem: they
-are old versions that no snapshot refers to any more, and compaction drops
-them.
+seconds. A problem is reported with the path or the block it was found at.
+"Unreachable" objects are not a problem: they are old versions that no
+snapshot refers to any more, and compaction drops them. A line counting
+"head records" may follow; those are notes GlassSea leaves itself in the
+log, and are not a problem either. A copy of the head that cannot be read
+is reported too; the next writes replace it.
 
 ## Reclaiming space
 
@@ -313,7 +315,7 @@ from `E:/` or `E:/.snap/NAME/`.
   is on the disk until `FClose`, and a file never closed is never written.
   The file has to fit in memory. And every `FClose` after a change writes
   the whole file again, so a big file changed a block at a time fills the
-  drive quickly: that is what snapshots cost for such a file.
+  drive quickly: that is what keeping every version costs for such a file.
 - File names are limited to 37 characters, as on RedSea.
 - After editing the library in `C:/GlassSea`,
   `Adam("#include \"::/GlassSea/GsLoad\"");` loads the new code without a

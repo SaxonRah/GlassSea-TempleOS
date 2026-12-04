@@ -1,4 +1,6 @@
 //GlassSea: a GlassSea volume stored in a file or filling a disk partition.
+//Reading and writing files, snapshots, diff, rollback, compaction (GsCompact),
+//checking (GsCheck) and copying to a second volume (GsBackup).
 //A volume file that will be written to must be contiguous: on a FAT32 drive
 //give it a name ending in ".C" (for example C:/Home/Vol.BIN.C).
 //The format is described in docs/FORMAT.md of the GlassSea repository.
@@ -591,7 +593,7 @@ public U0 GsLog(CGsVol *v)
 
 //**************** Writing ****************
 //Rule: objects first, head last. Nothing is ever overwritten except the
-//two head slots, and those alternate.
+//head: two slots that alternate, and a spare copy.
 
 Bool GsAppend(CGsVol *v,I64 type,U8 *payload,I64 size,U8 *hash,CGsPtr *out)
 {//Add one object at the end of the log.
@@ -656,8 +658,8 @@ U0 GsHeadRec(CGsVol *v,I64 flags=0)
 //the log alone says what the head was. A rollback, a change of policy and
 //compaction do not. They add a head record first: a snapshot object
 //nothing points at, flagged GS_COMMIT_HEAD, holding the root, the newest
-//snapshot and the policy. "glasssea.py recover" reads these if every copy
-//of the head is lost. A volume too full for one goes without.
+//snapshot and the policy. GsRecover() and "glasssea.py recover" read these
+//if every copy of the head is lost. A volume too full for one goes without.
 //A compaction pass adds one as it begins as well, flagged GS_COMMIT_PASS:
 //what follows that in the log is copies, and until the pass has finished
 //and added its second record the head is still what the first one says.
@@ -1767,7 +1769,7 @@ I64 GsCheckU(CGsVol *v)
   CGsCommit *c=MAlloc(512);
   CGsPtr root,p;
   U8 *map,*buf,sum[32];
-  I64 addr,tail,wrap,blks,done=0,used=0,recs=0;
+  I64 addr,tail,wrap,blks,done=0,used=0,recs=0,lost=0;
   Bool stop=FALSE,first,is_rec;
   GsSync(v);
   map=CAlloc(v->blocks);
@@ -1849,6 +1851,26 @@ I64 GsCheckU(CGsVol *v)
 	gs_ck_cnt[0]-gs_ck_seen;
   if (recs)
     "%d head record(s)\n",recs;
+  GsBlkRead(v,hdr,1,1);	//The three copies of the head
+  if (!GsHeadOk(hdr))
+    lost|=1;
+  GsBlkRead(v,hdr,2,1);
+  if (!GsHeadOk(hdr))
+    lost|=2;
+  GsBlkRead(v,hdr,GS_SPARE,1);
+  if (!GsHeadOk(hdr))
+    lost|=4;
+//No spare alone: written before there was one. No B: just formatted.
+  if (lost && lost!=4 && v->seq>1) {
+    "Head copies that cannot be read:";
+    if (lost&1)
+      " A";
+    if (lost&2)
+      " B";
+    if (lost&4)
+      " spare";
+    " (the next writes replace them)\n";
+  }
   if (gs_ck_errs)
     "$$RED$$%d problem(s) found$$FG$$\n",gs_ck_errs;
   else
@@ -2119,8 +2141,8 @@ public U0 GsDiff(CGsVol *v,U8 *ref_a,U8 *ref_b="head")
 //**************** A second copy ****************
 //GsBackup(src,dst) makes volume dst hold everything src has: the current
 //files and every snapshot. An object is named by the hash of its contents,
-//so what dst already has is known without reading it, and a second backup
-//copies only what has changed since the first. Snapshots keep their hashes
+//so what dst already has is found by comparing hashes, directory by
+//directory, and a second backup copies only what has changed since the first. Snapshots keep their hashes
 //on the way, so the history in dst is the history in src, and a backup of
 //the backup onto a newly formatted drive is the restore.
 

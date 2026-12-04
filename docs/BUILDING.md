@@ -8,7 +8,8 @@
 - QEMU, with `qemu-system-x86_64` and `qemu-img` on the PATH or in
   `C:\Program Files\qemu`, or wherever `TOS_QEMU_DIR` points.
 - `TempleOS.ISO`, the stock TempleOS V5.03 disc, next to `build.py`.
-- About 1 GB of disk space and about half an hour. Later runs skip the
+- About 1 GB of disk space and about an hour, most of it the tests
+  (`--no-test` builds the disc in about ten minutes). Later runs skip the
   stock install.
 
 On Windows, some QEMU installers leave out DLLs that QEMU needs. If QEMU
@@ -31,10 +32,12 @@ DLL in QEMU's folder.
    tree, write a RedSea ISO. The tree is TempleOS as installed, plus
    `/GlassSea`, with `GlassSea/GsInstall.HC` in place of TempleOS's installer
    and two lines added to `MakeHome.HC`: one to load GlassSea at start-up, one
-   to record that start-up finished. The
-   result is copied out to `build/TempleOS-GlassSea.ISO`, about 17 MB.
+   to record that start-up finished. The result is copied out to
+   `build/TempleOS-GlassSea.ISO`, about 17 MB. Then the torture test runs
+   in the build VM.
 4. **Test.** `tests/disc_test.py` installs from the new disc into a blank VM
-   called `test` and tests the installed system ([TESTING.md](TESTING.md)).
+   called `test` and tests the installed system, once for each disk layout
+   ([TESTING.md](TESTING.md)).
 
 ## Options
 
